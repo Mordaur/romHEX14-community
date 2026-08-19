@@ -5,21 +5,18 @@
  */
 
 #include "BoschME7Plugin.h"
+#include "checksums/BoschME7.h"
 
 bool BoschME7Plugin::canHandle(const QByteArray& rom, const QString& ecuType) const {
-    Q_UNUSED(rom);
-    const QString q = ecuType.toUpper();
-    return (q.contains("ME7") || q.contains("ME7.1") || q.contains("ME7.5") || q.contains("ME7.9") || q.contains("M7.9") || q.contains("ME2.8"));
+    return Checksum::BoschME7::canHandle(rom, ecuType);
 }
 
 int BoschME7Plugin::verify(const QByteArray& rom, QString& errorMsg) {
-    Q_UNUSED(rom);
-    errorMsg = QStringLiteral("Native open-source checksum verification for %1 is currently in development. On Windows, the DLL bridge is active.").arg(name());
-    return 3; // Status::InDevelopment
+    auto status = Checksum::BoschME7::verify(rom, errorMsg);
+    return static_cast<int>(status);
 }
 
 int BoschME7Plugin::correct(QByteArray& rom, QString& errorMsg) {
-    Q_UNUSED(rom);
-    errorMsg = QStringLiteral("Native open-source checksum calculation for %1 is currently in development. On Windows, the DLL bridge is active.").arg(name());
-    return 3; // Status::InDevelopment
+    auto status = Checksum::BoschME7::correct(rom, errorMsg);
+    return static_cast<int>(status);
 }

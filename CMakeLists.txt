@@ -193,6 +193,14 @@ set(SOURCES
     src/checksums/Med17BlockChecksum.h
     src/checksums/Med17CustomerBlock.cpp
     src/checksums/Med17CustomerBlock.h
+    src/checksums/BoschME7.cpp
+    src/checksums/BoschME7.h
+    src/checksums/Me7Descriptor.cpp
+    src/checksums/Me7Descriptor.h
+    src/checksums/Me7BlockChecksum.cpp
+    src/checksums/Me7BlockChecksum.h
+    src/checksums/Me7Correction.cpp
+    src/checksums/Me7Correction.h
     src/checksums/common/RsaMath1024.cpp
     src/checksums/common/RsaMath1024.h
     src/checksums/common/BleichenbacherForge.cpp
@@ -613,11 +621,18 @@ add_executable(test_checksum_plugins tests/test_checksum_plugins.cpp
     src/checksums/Med17Variant.cpp
     src/checksums/Med17BlockChecksum.cpp
     src/checksums/Med17CustomerBlock.cpp
+    src/checksums/BoschME7.cpp
+    src/checksums/Me7Descriptor.cpp
+    src/checksums/Me7BlockChecksum.cpp
+    src/checksums/Me7Correction.cpp
     src/checksums/common/RsaMath1024.cpp
     src/checksums/common/BleichenbacherForge.cpp
 )
 target_include_directories(test_checksum_plugins PRIVATE src)
 target_link_libraries(test_checksum_plugins PRIVATE Qt6::Core Qt6::Gui)
+
+enable_testing()
+add_test(NAME test_checksum_plugins COMMAND test_checksum_plugins)
 
 # ── Deploy checksumhelper.exe and ChecksumDLL next to the executable ──────────
 # The 32-bit checksumhelper.exe bridges 64-bit rx14 to 32-bit WinOLS checksum DLLs.
