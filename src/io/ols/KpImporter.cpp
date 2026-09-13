@@ -1994,7 +1994,6 @@ QVector<MapInfo> parseSchema750Deterministic(
         map.setSideProp(QStringLiteral("kpNativeColumns"), columns);
         map.setSideProp(QStringLiteral("kpTechnicalId"), technicalId.text);
         map.setSideProp(QStringLiteral("kpMapIdentifier"), technicalId.text);
-        map.setSideProp(QStringLiteral("kpUnit"), unit.text);
         map.setSideProp(QStringLiteral("kpMapFactor"), factor);
         map.setSideProp(QStringLiteral("kpMapOffset"), offset);
         map.setSideProp(QStringLiteral("kpMapScaleExtra"), scaleExtra);
@@ -2033,6 +2032,8 @@ QVector<MapInfo> parseSchema750Deterministic(
                 map.scaling.format = QStringLiteral("1.%1f").arg(precision);
             map.hasScaling = factor != 1.0 || offset != 0.0;
         }
+        if (!unit.text.isEmpty())
+            map.scaling.unit = unit.text;
 
         uint32_t fileOffset = 0;
         if (positiveSpan && normalizeKpAddress(mapStart, mapEnd, mapBase,
@@ -2278,7 +2279,6 @@ QVector<MapInfo> parseSchema292Deterministic(
         map.setSideProp(QStringLiteral("kpMapBool50"), boolAt50);
         map.setSideProp(QStringLiteral("kpMapFactor"), factor);
         map.setSideProp(QStringLiteral("kpMapOffset"), offset);
-        map.setSideProp(QStringLiteral("kpUnit"), unit.text);
         map.setSideProp(QStringLiteral("kpWireColumns"), wireColumns);
         map.setSideProp(QStringLiteral("kpNativeColumns"), columns);
         map.setSideProp(QStringLiteral("kpDescriptorRangeMatches"), positiveSpan || zeroSpan);
@@ -2290,6 +2290,8 @@ QVector<MapInfo> parseSchema292Deterministic(
             map.scaling.linB = offset;
             map.hasScaling = factor != 1.0 || offset != 0.0;
         }
+        if (!unit.text.isEmpty())
+            map.scaling.unit = unit.text;
         uint32_t fileOffset = 0;
         if (positiveSpan && normalizeKpAddress(mapStart, mapEnd, mapBase,
                                                 baseAddress, romSize, &fileOffset)) {

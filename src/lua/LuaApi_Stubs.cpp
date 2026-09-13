@@ -36,6 +36,86 @@
 #include <QRegularExpression>
 #include <QCryptographicHash>
 
+namespace {
+
+// WinOLS reciprocal scaling (physical = factor/(raw + preOffset) + offset) is
+// stored as a RationalFunction with rfA==rfD==0.
+bool scalingIsReciprocal(const CompuMethod &cm)
+{
+    return cm.type == CompuMethod::Type::RationalFunction
+        && cm.rfA == 0.0 && cm.rfD == 0.0 && cm.rfE != 0.0;
+}
+double scalingFactor(const CompuMethod &cm)
+{
+    if (!scalingIsReciprocal(cm)) return cm.linA;
+    const double e = cm.rfE;
+    return cm.rfC / e - (-cm.rfB / e) * (-cm.rfF / e);
+}
+double scalingOffset(const CompuMethod &cm)
+{
+    return scalingIsReciprocal(cm) ? -cm.rfF / cm.rfE : cm.linB;
+}
+double scalingPreOffset(const CompuMethod &cm)
+{
+    return scalingIsReciprocal(cm) ? -cm.rfB / cm.rfE : 0.0;
+}
+void setScalingReciprocal(MapInfo &m, bool recip)
+{
+    if (recip) {
+        if (!scalingIsReciprocal(m.scaling)) {
+            const double factor = m.scaling.linA, offset = m.scaling.linB, pre = 0.0;
+            m.scaling.type = CompuMethod::Type::RationalFunction;
+            m.scaling.rfA = 0.0; m.scaling.rfD = 0.0; m.scaling.rfE = 1.0;
+            m.scaling.rfB = -pre; m.scaling.rfF = -offset;
+            m.scaling.rfC = pre * offset + factor;
+        }
+        m.hasScaling = true;
+    } else if (scalingIsReciprocal(m.scaling)) {
+        const double factor = scalingFactor(m.scaling), offset = scalingOffset(m.scaling);
+        m.scaling.linA = factor; m.scaling.linB = offset;
+        m.scaling.type = (factor != 1.0 || offset != 0.0)
+                       ? CompuMethod::Type::Linear : CompuMethod::Type::Identical;
+        m.hasScaling = (m.scaling.type != CompuMethod::Type::Identical);
+    }
+}
+void setScalingPreOffset(MapInfo &m, double pre)
+{
+    if (!scalingIsReciprocal(m.scaling)) return;
+    const double factor = scalingFactor(m.scaling), offset = scalingOffset(m.scaling);
+    m.scaling.rfA = 0.0; m.scaling.rfD = 0.0; m.scaling.rfE = 1.0;
+    m.scaling.rfB = -pre; m.scaling.rfF = -offset;
+    m.scaling.rfC = pre * offset + factor;
+}
+void setAxisScalingReciprocal(AxisInfo &ax, bool recip)
+{
+    if (recip) {
+        if (!scalingIsReciprocal(ax.scaling)) {
+            const double factor = ax.scaling.linA, offset = ax.scaling.linB, pre = 0.0;
+            ax.scaling.type = CompuMethod::Type::RationalFunction;
+            ax.scaling.rfA = 0.0; ax.scaling.rfD = 0.0; ax.scaling.rfE = 1.0;
+            ax.scaling.rfB = -pre; ax.scaling.rfF = -offset;
+            ax.scaling.rfC = pre * offset + factor;
+        }
+        ax.hasScaling = true;
+    } else if (scalingIsReciprocal(ax.scaling)) {
+        const double factor = scalingFactor(ax.scaling), offset = scalingOffset(ax.scaling);
+        ax.scaling.linA = factor; ax.scaling.linB = offset;
+        ax.scaling.type = (factor != 1.0 || offset != 0.0)
+                        ? CompuMethod::Type::Linear : CompuMethod::Type::Identical;
+        ax.hasScaling = (ax.scaling.type != CompuMethod::Type::Identical);
+    }
+}
+void setAxisScalingPreOffset(AxisInfo &ax, double pre)
+{
+    if (!scalingIsReciprocal(ax.scaling)) return;
+    const double factor = scalingFactor(ax.scaling), offset = scalingOffset(ax.scaling);
+    ax.scaling.rfA = 0.0; ax.scaling.rfD = 0.0; ax.scaling.rfE = 1.0;
+    ax.scaling.rfB = -pre; ax.scaling.rfF = -offset;
+    ax.scaling.rfC = pre * offset + factor;
+}
+
+} // namespace
+
 namespace lua {
 
 namespace {
@@ -1152,6 +1232,18 @@ void bindStubApi(sol::state &L, LuaEngine *engine)
         if (name == QStringLiteral("Feldwerte.Faktor"))    return toS(QString::number(m.scaling.linA, 'g', 12));
         if (name == QStringLiteral("Feldwerte.Offset"))    return toS(QString::number(m.scaling.linB, 'g', 12));
         if (name == QStringLiteral("Feldwerte.Einheit"))   return toS(m.scaling.unit);
+        if (name == QStringLiteral("bKehrwert"))           return toS(QString::number(scalingIsReciprocal(m.scaling) ? 1 : 0));
+        if (name == QStringLiteral("Feldwerte.PreOffset")) return toS(QString::number(scalingPreOffset(m.scaling), 'g', 12));
+        if (name == QStringLiteral("bDelta"))              return toS(QString::number(m.viewDifference ? 1 : 0));
+        if (name == QStringLiteral("bProzent"))            return toS(QString::number(m.viewPercent ? 1 : 0));
+        if (name == QStringLiteral("bOriginalWerte"))      return toS(QString::number(m.viewOriginalValues ? 1 : 0));
+        if (name == QStringLiteral("Radix"))               return toS(QString::number(m.displayRadix));
+        if (name == QStringLiteral("StuetzX.Radix"))       return toS(QString::number(m.xAxis.radix));
+        if (name == QStringLiteral("StuetzY.Radix"))       return toS(QString::number(m.yAxis.radix));
+        if (name == QStringLiteral("StuetzX.bKehrwert"))   return toS(QString::number(scalingIsReciprocal(m.xAxis.scaling) ? 1 : 0));
+        if (name == QStringLiteral("StuetzX.PreOffset"))   return toS(QString::number(scalingPreOffset(m.xAxis.scaling), 'g', 12));
+        if (name == QStringLiteral("StuetzY.bKehrwert"))   return toS(QString::number(scalingIsReciprocal(m.yAxis.scaling) ? 1 : 0));
+        if (name == QStringLiteral("StuetzY.PreOffset"))   return toS(QString::number(scalingPreOffset(m.yAxis.scaling), 'g', 12));
         if (name == QStringLiteral("StuetzX.Name"))        return toS(m.xAxis.inputName);
         if (name == QStringLiteral("StuetzX.DataAddr"))    return toS(QString::number(m.xAxis.ptsAddress));
         if (name == QStringLiteral("StuetzY.Name"))        return toS(m.yAxis.inputName);
@@ -1194,6 +1286,18 @@ void bindStubApi(sol::state &L, LuaEngine *engine)
         else if (name == QStringLiteral("Feldwerte.Faktor"))    { m->scaling.linA = val.as<double>(); m->hasScaling = true; }
         else if (name == QStringLiteral("Feldwerte.Offset"))    { m->scaling.linB = val.as<double>(); m->hasScaling = true; }
         else if (name == QStringLiteral("Feldwerte.Einheit"))   { m->scaling.unit = sv; }
+        else if (name == QStringLiteral("bKehrwert"))           { setScalingReciprocal(*m, val.as<double>() != 0.0); }
+        else if (name == QStringLiteral("Feldwerte.PreOffset")) { setScalingPreOffset(*m, val.as<double>()); }
+        else if (name == QStringLiteral("bDelta"))              { m->viewDifference = val.as<double>() != 0.0; }
+        else if (name == QStringLiteral("bProzent"))            { m->viewPercent = val.as<double>() != 0.0; }
+        else if (name == QStringLiteral("bOriginalWerte"))      { m->viewOriginalValues = val.as<double>() != 0.0; }
+        else if (name == QStringLiteral("Radix"))               { m->displayRadix = int(val.as<double>()); }
+        else if (name == QStringLiteral("StuetzX.Radix"))   { m->xAxis.radix = int(val.as<double>()); }
+        else if (name == QStringLiteral("StuetzY.Radix"))   { m->yAxis.radix = int(val.as<double>()); }
+        else if (name == QStringLiteral("StuetzX.bKehrwert")) { setAxisScalingReciprocal(m->xAxis, val.as<double>() != 0.0); }
+        else if (name == QStringLiteral("StuetzX.PreOffset")) { setAxisScalingPreOffset(m->xAxis, val.as<double>()); }
+        else if (name == QStringLiteral("StuetzY.bKehrwert")) { setAxisScalingReciprocal(m->yAxis, val.as<double>() != 0.0); }
+        else if (name == QStringLiteral("StuetzY.PreOffset")) { setAxisScalingPreOffset(m->yAxis, val.as<double>()); }
         else if (name == QStringLiteral("StuetzX.Name"))     { m->xAxis.inputName = sv; }
         else if (name == QStringLiteral("StuetzX.DataAddr")) { m->xAxis.ptsAddress = uint32_t(val.as<double>()); m->xAxis.hasPtsAddress = true; }
         else if (name == QStringLiteral("StuetzY.Name"))     { m->yAxis.inputName = sv; }

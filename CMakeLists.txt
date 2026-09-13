@@ -634,9 +634,15 @@ target_link_libraries(test_obdunlock PRIVATE Qt6::Core)
 # ── Test for OLS map-pack JSON import/export ──────────────────────────────
 add_executable(test_ols_mapjson tests/test_ols_mapjson.cpp
     src/io/OlsMapJson.cpp
+    src/mapvaluecodec.cpp
 )
 target_include_directories(test_ols_mapjson PRIVATE src)
 target_link_libraries(test_ols_mapjson PRIVATE Qt6::Core Qt6::Gui)
+
+add_executable(test_romdata_model tests/test_romdata_model.cpp)
+target_include_directories(test_romdata_model PRIVATE src)
+target_link_libraries(test_romdata_model PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME romdata_model COMMAND test_romdata_model)
 
 add_test(NAME mapdetect_corpus COMMAND test_mapdetect_corpus)
 add_test(NAME checksum_plugins COMMAND test_checksum_plugins)

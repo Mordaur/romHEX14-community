@@ -58,12 +58,27 @@ private:
     void collectAxis(bool isX);
     void collectComment();
 
+    // Axis tabs follow the WinOLS map type alone: VALUE (single value) -> none,
+    // CURVE (one-dimensional) -> one axis, MAP / 2D Inverse / 3D -> both.  A 1x1
+    // grid can still be one- or two-dimensional; dimensions do not decide.
+    bool axisShown(bool isX) const;
+    void updateAxisTabVisibility();
+
+    // WinOLS derives the map type from the grid when columns/rows are edited
+    // (WinOLS_ParseMapPropertiesAndLayout): 1x1 -> VALUE, rows==1 -> CURVE,
+    // else MAP.  An explicitly chosen "2D Inverse" is overridden, as in WinOLS.
+    void deriveTypeFromDims();
+
+    // WinOLS "2D Inverse": switching two-dimensional <-> 2D inverse swaps X/Y.
+    void onTypeChanged();
+
     int  precisionFromFormat(const CompuMethod &cm) const;
     QString formatFromPrecision(int prec) const;
 
     // ── data ──────────────────────────────────────────────────────────────────
     MapInfo   m_result;
     ByteOrder m_byteOrder = ByteOrder::LittleEndian;
+    QString   m_lastType;
 
     // Map tab
     QLineEdit        *m_nameEdit       = nullptr;
@@ -86,7 +101,14 @@ private:
     QCheckBox        *m_pctCheck       = nullptr;
     QDoubleSpinBox   *m_factorSpin     = nullptr;
     QDoubleSpinBox   *m_offsetSpin     = nullptr;
+    QDoubleSpinBox   *m_preOffsetSpin  = nullptr;
     QSpinBox         *m_precSpin       = nullptr;
+    bool              m_mapScalingLocked = false;   // general rational (not WinOLS-editable)
+
+    // Tabs
+    QTabWidget       *m_tabs          = nullptr;
+    QWidget          *m_xAxisTab      = nullptr;
+    QWidget          *m_yAxisTab      = nullptr;
 
     // X-Axis tab
     QLineEdit        *m_xDescEdit      = nullptr;
@@ -100,9 +122,12 @@ private:
     QCheckBox        *m_xSignCheck     = nullptr;
     QCheckBox        *m_xRecipCheck    = nullptr;
     QCheckBox        *m_xReverseCheck  = nullptr;
+    QCheckBox        *m_xMirrorCheck   = nullptr;
     QDoubleSpinBox   *m_xFactorSpin    = nullptr;
     QDoubleSpinBox   *m_xOffsetSpin    = nullptr;
+    QDoubleSpinBox   *m_xPreOffsetSpin = nullptr;
     QSpinBox         *m_xPrecSpin      = nullptr;
+    bool              m_xScalingLocked = false;
 
     // Y-Axis tab
     QLineEdit        *m_yDescEdit      = nullptr;
@@ -116,9 +141,12 @@ private:
     QCheckBox        *m_ySignCheck     = nullptr;
     QCheckBox        *m_yRecipCheck    = nullptr;
     QCheckBox        *m_yReverseCheck  = nullptr;
+    QCheckBox        *m_yMirrorCheck   = nullptr;
     QDoubleSpinBox   *m_yFactorSpin    = nullptr;
     QDoubleSpinBox   *m_yOffsetSpin    = nullptr;
+    QDoubleSpinBox   *m_yPreOffsetSpin = nullptr;
     QSpinBox         *m_yPrecSpin      = nullptr;
+    bool              m_yScalingLocked = false;
 
     // Comment tab
     QPlainTextEdit   *m_commentEdit    = nullptr;

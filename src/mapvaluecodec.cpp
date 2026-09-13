@@ -344,6 +344,14 @@ QString MapValueCodec::formatPhysical(const CodecResult &value, const MapInfo &m
     if (std::isnan(value.physicalValue)) return QStringLiteral("NaN");
     if (std::isinf(value.physicalValue))
         return value.physicalValue < 0.0 ? QStringLiteral("-Inf") : QStringLiteral("+Inf");
+    // WinOLS Radix (+0xa4): 16/2 render the (truncated) integer in hex/binary,
+    // signed when the map is signed; 10 keeps decimal (+ precision).
+    if (map.displayRadix == 16 || map.displayRadix == 2) {
+        const qint64 i = static_cast<qint64>(value.physicalValue);
+        if (map.dataSigned)
+            return QString::number(i, map.displayRadix).toUpper();
+        return QString::number(static_cast<quint64>(i), map.displayRadix).toUpper();
+    }
     return isScaled(map) ? map.scaling.formatValue(value.physicalValue)
                          : QString::number(value.physicalValue, 'g', 10);
 }

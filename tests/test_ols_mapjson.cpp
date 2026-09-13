@@ -18,6 +18,7 @@
 #include <QDebug>
 #include <cmath>
 #include "../src/io/OlsMapJson.h"
+#include "../src/mapvaluecodec.h"
 
 static int failures = 0, passes = 0;
 #define CHECK(cond, msg) do { \
@@ -235,6 +236,78 @@ static void importRealFile(const QString &path)
              << "over" << literal.size() * src.size() << "checks";
 }
 
+// A unit must survive import/export even when the map has no scaling factor
+// (identity), matching the map editor's "unit is independent of hasScaling" rule.
+static void testUnitWithoutScaling()
+{
+    qDebug() << "\n=== Unit exported without a scaling factor ===";
+    MapInfo m;
+    m.name = "Const";
+    m.type = "VALUE";
+    m.address = 0x100;
+    m.length = 2;
+    m.dimensions = {1, 1};
+    m.dataSize = 2;
+    m.cellBigEndian = true;
+    m.hasScaling = false;                        // identity: factor 1 / offset 0
+    m.scaling.type = CompuMethod::Type::Identical;
+    m.scaling.unit = QStringLiteral("mg/str");
+    m.xAxis.hasScaling = false;
+    m.xAxis.scaling.unit = QStringLiteral("rpm");
+    m.xAxis.inputName = QStringLiteral("nmot");
+
+    olsjson::ExportOptions opt;
+    const QJsonObject o = QJsonDocument::fromJson(olsjson::exportToJson({ m }, opt))
+                              .object().value("maps").toArray().first().toObject();
+    CHECK(o.value("Fieldvalues.Unit").toString() == "mg/str",
+          QString("Z unit exported without scaling (got '%1')").arg(o.value("Fieldvalues.Unit").toString()));
+    CHECK(o.value("AxisX.Unit").toString() == "rpm",
+          QString("axis unit exported without scaling (got '%1')").arg(o.value("AxisX.Unit").toString()));
+
+    auto res = olsjson::importFromJson(olsjson::exportToJson({ m }, opt));
+    CHECK(res.maps.size() == 1 && res.maps[0].scaling.unit == "mg/str",
+          QString("Z unit survives round-trip (got '%1')")
+              .arg(res.maps.isEmpty() ? QString() : res.maps[0].scaling.unit));
+}
+
+// WinOLS KennTyp enum + WinOLS reciprocal scaling + Radix formatter.
+static void testWinOlsParityPrimitives()
+{
+    qDebug() << "\n=== WinOLS parity primitives ===";
+    // Type enum (FUN_7ff6e2646af8): 2=eEinzel, 3=eEindim, 4=eZweidim, 5=eZweiInv.
+    CHECK(mapTypeFromWinOlsEnum(2) == "VALUE", "'2' -> VALUE");
+    CHECK(mapTypeFromWinOlsEnum(3) == "CURVE", "'3' -> CURVE");
+    CHECK(mapTypeFromWinOlsEnum(4) == "MAP",   "'4' -> MAP");
+    CHECK(mapTypeFromWinOlsEnum(5) == "2D Inverse", "'5' -> 2D Inverse");
+    CHECK(mapTypeToWinOlsEnum("VALUE") == 2 && mapTypeToWinOlsEnum("CURVE") == 3
+          && mapTypeToWinOlsEnum("MAP") == 4 && mapTypeToWinOlsEnum("2D Inverse") == 5,
+          "type <-> enum round-trip");
+
+    // WinOLS reciprocal: physical = factor/(raw + preOffset) + offset.
+    CompuMethod cm;
+    cm.type = CompuMethod::Type::RationalFunction;
+    cm.rfA = 0.0; cm.rfD = 0.0; cm.rfE = 1.0;
+    const double factor = 2.5, offset = 100.0, pre = 3.0;
+    cm.rfB = -pre; cm.rfF = -offset; cm.rfC = pre * offset + factor;
+    CHECK(near(cm.toPhysical(4.0), factor / (4.0 + pre) + offset),
+          QString("reciprocal toPhysical (got %1)").arg(cm.toPhysical(4.0)));
+    CHECK(near(cm.toRaw(factor / (4.0 + pre) + offset), 4.0), "reciprocal toRaw inverts");
+
+    // Radix formatter (FUN_7ff6e2428654): truncated integer in hex/binary.
+    MapInfo m;
+    m.dataSize = 2;
+    CodecResult v; v.physicalValue = 12.9; v.rawBits = 0;
+    m.displayRadix = 16; m.dataSigned = false;
+    CHECK(MapValueCodec::formatPhysical(v, m) == "C",
+          QString("radix16 (got %1)").arg(MapValueCodec::formatPhysical(v, m)));
+    m.displayRadix = 2;
+    CHECK(MapValueCodec::formatPhysical(v, m) == "1100",
+          QString("radix2 (got %1)").arg(MapValueCodec::formatPhysical(v, m)));
+    v.physicalValue = -1.0; m.displayRadix = 16; m.dataSigned = true;
+    CHECK(MapValueCodec::formatPhysical(v, m) == "-1",
+          QString("radix16 signed (got %1)").arg(MapValueCodec::formatPhysical(v, m)));
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -242,6 +315,8 @@ int main(int argc, char **argv)
     testSynthetic();
     testRoundTrip();
     testErrors();
+    testUnitWithoutScaling();
+    testWinOlsParityPrimitives();
     for (int i = 1; i < argc; ++i) importRealFile(QString::fromLocal8Bit(argv[i]));
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;

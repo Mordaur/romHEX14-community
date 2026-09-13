@@ -16,6 +16,43 @@
 #include <QFont>
 #include <QSettings>
 #include <QCloseEvent>
+#include <QLocale>
+#include <QValidator>
+#include <utility>
+
+namespace {
+
+// WinOLS-style numeric entry: always '.' (C locale), a typed ',' becomes '.',
+// and the display trims trailing zeros (0.078125000000 -> 0.078125, 0.0 -> 0).
+class CompactDoubleSpinBox : public QDoubleSpinBox {
+public:
+    explicit CompactDoubleSpinBox(QWidget *parent = nullptr) : QDoubleSpinBox(parent) {
+        setLocale(QLocale::c());
+        setDecimals(12);
+    }
+protected:
+    QString textFromValue(double value) const override {
+        QString s = QString::number(value, 'f', decimals());
+        if (s.contains(QLatin1Char('.'))) {
+            while (s.endsWith(QLatin1Char('0'))) s.chop(1);
+            if (s.endsWith(QLatin1Char('.'))) s.chop(1);
+        }
+        return s;
+    }
+    double valueFromText(const QString &text) const override {
+        QString t = text;
+        t.replace(QLatin1Char(','), QLatin1Char('.'));
+        bool ok = false;
+        const double v = t.toDouble(&ok);
+        return ok ? v : QDoubleSpinBox::valueFromText(text);
+    }
+    QValidator::State validate(QString &input, int &pos) const override {
+        input.replace(QLatin1Char(','), QLatin1Char('.'));
+        return QDoubleSpinBox::validate(input, pos);
+    }
+};
+
+} // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Helpers
@@ -126,13 +163,15 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     root->setContentsMargins(10, 10, 10, 10);
     root->setSpacing(8);
 
-    auto *tabs = new QTabWidget();
-    tabs->addTab(buildMapTab(),     tr("Map"));
-    tabs->addTab(buildAxisTab(true),  tr("X-Axis"));
-    tabs->addTab(buildAxisTab(false), tr("Y-Axis"));
-    tabs->addTab(buildCommentTab(), tr("Comment"));
-    tabs->addTab(buildToolsTab(),   tr("Tools"));
-    root->addWidget(tabs, 1);
+    m_tabs = new QTabWidget();
+    m_tabs->addTab(buildMapTab(),     tr("Map"));
+    m_xAxisTab = buildAxisTab(true);
+    m_tabs->addTab(m_xAxisTab,        tr("X-Axis"));
+    m_yAxisTab = buildAxisTab(false);
+    m_tabs->addTab(m_yAxisTab,        tr("Y-Axis"));
+    m_tabs->addTab(buildCommentTab(), tr("Comment"));
+    m_tabs->addTab(buildToolsTab(),   tr("Tools"));
+    root->addWidget(m_tabs, 1);
 
     auto *bb = new QDialogButtonBox(QDialogButtonBox::Ok |
                                     QDialogButtonBox::Cancel |
@@ -147,13 +186,15 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     populateAxis(true);
     populateAxis(false);
     populateComment();
+    updateAxisTabVisibility();
 
     // Live preview: update map display as spinboxes/settings change
     auto notify = [this]() {
         collectMap();
-        collectAxis(true);
-        collectAxis(false);
+        if (axisShown(true))  collectAxis(true);
+        if (axisShown(false)) collectAxis(false);
         collectComment();
+        updateAxisTabVisibility();
         emit previewChanged(m_result);
         if (m_previewCallback) m_previewCallback(m_result);
     };
@@ -163,9 +204,12 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     connect(m_unitEdit, &QLineEdit::textChanged, this, [notify]() { notify(); });
     if (m_folderCombo) connect(m_folderCombo, &QComboBox::currentTextChanged, this, [notify](const QString&) { notify(); });
     connect(m_addrEdit, &QLineEdit::textChanged, this, [notify]() { notify(); });
-    connect(m_typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [notify](int) { notify(); });
-    connect(m_colsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
-    connect(m_rowsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
+    connect(m_typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this, notify](int) { onTypeChanged(); notify(); });
+    connect(m_colsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this, notify](int) { deriveTypeFromDims(); notify(); });
+    connect(m_rowsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this, notify](int) { deriveTypeFromDims(); notify(); });
     connect(m_dataOrgCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [notify](int) { notify(); });
     connect(m_skipBytesSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
     if (m_lineSkipSpin) connect(m_lineSkipSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
@@ -177,6 +221,7 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     connect(m_pctCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
     connect(m_factorSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
     connect(m_offsetSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
+    connect(m_preOffsetSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
     connect(m_precSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
 
     // X-Axis
@@ -192,6 +237,7 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     if (m_xReverseCheck) connect(m_xReverseCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
     if (m_xFactorSpin)   connect(m_xFactorSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
     if (m_xOffsetSpin)   connect(m_xOffsetSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
+    if (m_xPreOffsetSpin)connect(m_xPreOffsetSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
     if (m_xPrecSpin)     connect(m_xPrecSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
 
     // Y-Axis
@@ -207,6 +253,18 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     if (m_yReverseCheck) connect(m_yReverseCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
     if (m_yFactorSpin)   connect(m_yFactorSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
     if (m_yOffsetSpin)   connect(m_yOffsetSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
+    if (m_yPreOffsetSpin)connect(m_yPreOffsetSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
+
+    // WinOLS "Mirror map": reverses both axes (StuetzX/Y.bRueckwaerts).
+    auto applyMirror = [this, notify](bool on) {
+        m_result.xAxis.reverse = on;
+        m_result.yAxis.reverse = on;
+        for (QCheckBox *c : { m_xReverseCheck, m_yReverseCheck, m_xMirrorCheck, m_yMirrorCheck })
+            if (c) { QSignalBlocker b(c); c->setChecked(on); }
+        notify();
+    };
+    if (m_xMirrorCheck) connect(m_xMirrorCheck, &QCheckBox::toggled, this, applyMirror);
+    if (m_yMirrorCheck) connect(m_yMirrorCheck, &QCheckBox::toggled, this, applyMirror);
     if (m_yPrecSpin)     connect(m_yPrecSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
 
     if (m_commentEdit) connect(m_commentEdit, &QPlainTextEdit::textChanged, this, [notify]() { notify(); });
@@ -362,7 +420,7 @@ QWidget *MapPropertiesDialog::buildMapTab()
     fgl->setSpacing(4);
 
     auto *fctRow = new QHBoxLayout();
-    m_factorSpin = new QDoubleSpinBox();
+    m_factorSpin = new CompactDoubleSpinBox();
     m_factorSpin->setRange(-1e9, 1e9); m_factorSpin->setDecimals(12);
     m_factorSpin->setSingleStep(0.001); m_factorSpin->setFixedWidth(140);
     auto *mulLbl = new QLabel("× EPROM");
@@ -375,7 +433,7 @@ QWidget *MapPropertiesDialog::buildMapTab()
     auto *offRow = new QHBoxLayout();
     auto *valLbl = new QLabel(tr("Value ="));
     valLbl->setStyleSheet("color:#8b949e;");
-    m_offsetSpin = new QDoubleSpinBox();
+    m_offsetSpin = new CompactDoubleSpinBox();
     m_offsetSpin->setRange(-1e9, 1e9); m_offsetSpin->setDecimals(12);
     m_offsetSpin->setSingleStep(0.001); m_offsetSpin->setFixedWidth(140);
     auto *plusLbl = new QLabel("+");
@@ -386,6 +444,17 @@ QWidget *MapPropertiesDialog::buildMapTab()
     offRow->addWidget(m_offsetSpin);
     offRow->addStretch();
     fgl->addLayout(offRow);
+
+    auto *preRow = new QHBoxLayout();
+    auto *preLbl = new QLabel(tr("PreOffset (1/x):"));
+    preLbl->setStyleSheet("color:#8b949e;");
+    m_preOffsetSpin = new CompactDoubleSpinBox();
+    m_preOffsetSpin->setRange(-1e9, 1e9); m_preOffsetSpin->setDecimals(12);
+    m_preOffsetSpin->setSingleStep(0.001); m_preOffsetSpin->setFixedWidth(140);
+    preRow->addWidget(preLbl);
+    preRow->addWidget(m_preOffsetSpin);
+    preRow->addStretch();
+    fgl->addLayout(preRow);
     fl->addRow(fctGroup);
 
     fl->addRow(makeSeparator());
@@ -422,6 +491,7 @@ QWidget *MapPropertiesDialog::buildAxisTab(bool isX)
     QCheckBox       *&reverseCheck = isX ? m_xReverseCheck : m_yReverseCheck;
     QDoubleSpinBox  *&factorSpin   = isX ? m_xFactorSpin   : m_yFactorSpin;
     QDoubleSpinBox  *&offsetSpin   = isX ? m_xOffsetSpin   : m_yOffsetSpin;
+    QDoubleSpinBox  *&preOffsetSpin= isX ? m_xPreOffsetSpin: m_yPreOffsetSpin;
     QSpinBox        *&precSpin     = isX ? m_xPrecSpin     : m_yPrecSpin;
 
     // Description
@@ -479,7 +549,8 @@ QWidget *MapPropertiesDialog::buildAxisTab(bool isX)
 
     // Mirror map + search axis
     auto *mirrorRow = new QHBoxLayout();
-    auto *mirrorCheck = new QCheckBox(tr("Mirror map"));
+    QCheckBox *&mirrorCheck = isX ? m_xMirrorCheck : m_yMirrorCheck;
+    mirrorCheck = new QCheckBox(tr("Mirror map"));
     auto *searchBtn   = new QPushButton(tr("Search axis…"));
     mirrorRow->addWidget(mirrorCheck);
     mirrorRow->addStretch();
@@ -513,7 +584,7 @@ QWidget *MapPropertiesDialog::buildAxisTab(bool isX)
     fgl->setSpacing(4);
 
     auto *fctRow = new QHBoxLayout();
-    factorSpin = new QDoubleSpinBox();
+    factorSpin = new CompactDoubleSpinBox();
     factorSpin->setRange(-1e9, 1e9); factorSpin->setDecimals(12);
     factorSpin->setSingleStep(0.001); factorSpin->setFixedWidth(140);
     fctRow->addWidget(factorSpin);
@@ -522,7 +593,7 @@ QWidget *MapPropertiesDialog::buildAxisTab(bool isX)
     fgl->addLayout(fctRow);
 
     auto *offRow = new QHBoxLayout();
-    offsetSpin = new QDoubleSpinBox();
+    offsetSpin = new CompactDoubleSpinBox();
     offsetSpin->setRange(-1e9, 1e9); offsetSpin->setDecimals(12);
     offsetSpin->setSingleStep(0.001); offsetSpin->setFixedWidth(140);
     offRow->addWidget(new QLabel(tr("Value =")));
@@ -531,6 +602,15 @@ QWidget *MapPropertiesDialog::buildAxisTab(bool isX)
     offRow->addWidget(offsetSpin);
     offRow->addStretch();
     fgl->addLayout(offRow);
+
+    auto *preRow = new QHBoxLayout();
+    preRow->addWidget(new QLabel(tr("PreOffset (1/x):")));
+    preOffsetSpin = new CompactDoubleSpinBox();
+    preOffsetSpin->setRange(-1e9, 1e9); preOffsetSpin->setDecimals(12);
+    preOffsetSpin->setSingleStep(0.001); preOffsetSpin->setFixedWidth(140);
+    preRow->addWidget(preOffsetSpin);
+    preRow->addStretch();
+    fgl->addLayout(preRow);
     fl->addRow(fctGroup);
 
     // Precision
@@ -600,6 +680,7 @@ void MapPropertiesDialog::populateMap()
     // Type combo
     int typeIdx = m_typeCombo->findText(m.type);
     m_typeCombo->setCurrentIndex(typeIdx >= 0 ? typeIdx : 0);
+    m_lastType = m_typeCombo->currentText();
 
     m_colsSpin->setValue(m.dimensions.x);
     m_rowsSpin->setValue(m.dimensions.y);
@@ -609,11 +690,41 @@ void MapPropertiesDialog::populateMap()
     if (m_lineSkipSpin) m_lineSkipSpin->setValue(m.getSideProp("LineSkipBytes").toInt());
 
     m_signCheck->setChecked(m.dataSigned);
-    if (m_recipCheck) m_recipCheck->setChecked(m.getSideProp("bKehrwert").toBool());
+    if (m_diffCheck) m_diffCheck->setChecked(m.viewDifference);
+    if (m_pctCheck)  m_pctCheck->setChecked(m.viewPercent);
+    if (m_oriCheck)  m_oriCheck->setChecked(m.viewOriginalValues);
+    if (m_numFmtCombo)
+        m_numFmtCombo->setCurrentIndex(m.displayRadix == 16 ? 1 : (m.displayRadix == 2 ? 2 : 0));
+    if (m_xMirrorCheck) m_xMirrorCheck->setChecked(m.xAxis.reverse && m.yAxis.reverse);
+    if (m_yMirrorCheck) m_yMirrorCheck->setChecked(m.xAxis.reverse && m.yAxis.reverse);
 
-    m_factorSpin->setValue(m.scaling.linA);
-    m_offsetSpin->setValue(m.scaling.linB);
+    // Reciprocal ("1/x") scaling is stored as RationalFunction.  Decompose the
+    // WinOLS-representable form (rfA==rfD==0) to factor/offset/preOffset; a
+    // general rational is shown but locked so OK cannot flatten it.
+    m_mapScalingLocked = false;
+    double factor = m.scaling.linA, offset = m.scaling.linB, pre = 0.0;
+    bool recip = false;
+    if (m.scaling.type == CompuMethod::Type::RationalFunction) {
+        if (m.scaling.rfA == 0.0 && m.scaling.rfD == 0.0 && m.scaling.rfE != 0.0) {
+            const double e = m.scaling.rfE;
+            offset = -m.scaling.rfF / e;
+            pre    = -m.scaling.rfB / e;
+            factor = m.scaling.rfC / e - pre * offset;
+            recip  = true;
+        } else {
+            m_mapScalingLocked = true;
+        }
+    }
+    m_factorSpin->setValue(factor);
+    m_offsetSpin->setValue(offset);
+    m_preOffsetSpin->setValue(pre);
     m_precSpin->setValue(precisionFromFormat(m.scaling));
+    if (m_recipCheck) m_recipCheck->setChecked(recip);
+    const bool editable = !m_mapScalingLocked;
+    m_factorSpin->setEnabled(editable);
+    m_offsetSpin->setEnabled(editable);
+    m_preOffsetSpin->setEnabled(editable);
+    if (m_recipCheck) m_recipCheck->setEnabled(editable);
 }
 
 void MapPropertiesDialog::populateAxis(bool isX)
@@ -633,6 +744,7 @@ void MapPropertiesDialog::populateAxis(bool isX)
     QCheckBox      *reverseCheck= isX ? m_xReverseCheck: m_yReverseCheck;
     QDoubleSpinBox *factorSpin = isX ? m_xFactorSpin : m_yFactorSpin;
     QDoubleSpinBox *offsetSpin = isX ? m_xOffsetSpin : m_yOffsetSpin;
+    QDoubleSpinBox *preOffsetSpin = isX ? m_xPreOffsetSpin : m_yPreOffsetSpin;
     QSpinBox       *precSpin   = isX ? m_xPrecSpin   : m_yPrecSpin;
 
     descEdit->setText(ax.inputName);
@@ -653,12 +765,34 @@ void MapPropertiesDialog::populateAxis(bool isX)
         sigByteEdit->setText(sig > 0 ? QString("0x%1").arg(sig, 2, 16, QChar('0')).toUpper() : QString());
     }
     signCheck->setChecked(ax.ptsSigned);
-    if (recipCheck) recipCheck->setChecked(m_result.getSideProp(isX ? "StuetzX.bKehrwert" : "StuetzY.bKehrwert").toBool());
-    if (reverseCheck) reverseCheck->setChecked(m_result.getSideProp(isX ? "StuetzX.bRueckwaerts" : "StuetzY.bRueckwaerts").toBool());
+    if (reverseCheck) reverseCheck->setChecked(ax.reverse);
 
-    factorSpin->setValue(ax.scaling.linA);
-    offsetSpin->setValue(ax.scaling.linB);
+    // Reciprocal decomposition (see populateMap).
+    bool &locked = isX ? m_xScalingLocked : m_yScalingLocked;
+    locked = false;
+    double factor = ax.scaling.linA, offset = ax.scaling.linB, pre = 0.0;
+    bool recip = false;
+    if (ax.scaling.type == CompuMethod::Type::RationalFunction) {
+        if (ax.scaling.rfA == 0.0 && ax.scaling.rfD == 0.0 && ax.scaling.rfE != 0.0) {
+            const double e = ax.scaling.rfE;
+            offset = -ax.scaling.rfF / e;
+            pre    = -ax.scaling.rfB / e;
+            factor = ax.scaling.rfC / e - pre * offset;
+            recip  = true;
+        } else {
+            locked = true;
+        }
+    }
+    factorSpin->setValue(factor);
+    offsetSpin->setValue(offset);
+    if (preOffsetSpin) preOffsetSpin->setValue(pre);
     precSpin->setValue(precisionFromFormat(ax.scaling));
+    if (recipCheck) recipCheck->setChecked(recip);
+    const bool editable = !locked;
+    factorSpin->setEnabled(editable);
+    offsetSpin->setEnabled(editable);
+    if (preOffsetSpin) preOffsetSpin->setEnabled(editable);
+    if (recipCheck) recipCheck->setEnabled(editable);
 }
 
 void MapPropertiesDialog::populateComment()
@@ -695,8 +829,8 @@ void MapPropertiesDialog::collectMap()
 
     m_result.dimensions.x = m_colsSpin->value();
     m_result.dimensions.y = m_rowsSpin->value();
-    m_result.xAxis.ptsCount = m_result.dimensions.x;
-    m_result.yAxis.ptsCount = m_result.dimensions.y;
+    if (axisShown(true))  m_result.xAxis.ptsCount = m_result.dimensions.x;
+    if (axisShown(false)) m_result.yAxis.ptsCount = m_result.dimensions.y;
 
     auto [ds, bo] = fromDataOrg(m_dataOrgCombo);
     m_result.dataSize  = ds;
@@ -705,16 +839,37 @@ void MapPropertiesDialog::collectMap()
     if (m_lineSkipSpin) m_result.setSideProp("LineSkipBytes", m_lineSkipSpin->value());
 
     m_result.dataSigned = m_signCheck->isChecked();
-    m_result.scaling.linA  = m_factorSpin->value();
-    m_result.scaling.linB  = m_offsetSpin->value();
-    m_result.scaling.format = formatFromPrecision(m_precSpin->value());
-    if (m_recipCheck) m_result.setSideProp("bKehrwert", m_recipCheck->isChecked() ? 1 : 0);
-    if (m_result.scaling.linA != 1.0 || m_result.scaling.linB != 0.0) {
-        m_result.scaling.type = CompuMethod::Type::Linear;
-    } else {
-        m_result.scaling.type = CompuMethod::Type::Identical;
+    m_result.viewDifference     = m_diffCheck && m_diffCheck->isChecked();
+    m_result.viewPercent        = m_pctCheck && m_pctCheck->isChecked();
+    m_result.viewOriginalValues = m_oriCheck && m_oriCheck->isChecked();
+    if (m_numFmtCombo)
+        m_result.displayRadix = (m_numFmtCombo->currentIndex() == 1) ? 16
+                              : (m_numFmtCombo->currentIndex() == 2) ? 2 : 10;
+    if (!m_mapScalingLocked) {
+        const double factor = m_factorSpin->value();
+        const double offset = m_offsetSpin->value();
+        const double pre    = m_preOffsetSpin ? m_preOffsetSpin->value() : 0.0;
+        const bool   recip  = m_recipCheck && m_recipCheck->isChecked();
+        m_result.scaling.linA   = factor;
+        m_result.scaling.linB   = offset;
+        m_result.scaling.format = formatFromPrecision(m_precSpin->value());
+        if (recip) {
+            // WinOLS reciprocal: physical = factor/(raw + preOffset) + offset.
+            m_result.scaling.type = CompuMethod::Type::RationalFunction;
+            m_result.scaling.rfA = 0.0;
+            m_result.scaling.rfD = 0.0;
+            m_result.scaling.rfE = 1.0;
+            m_result.scaling.rfB = -pre;
+            m_result.scaling.rfF = -offset;
+            m_result.scaling.rfC = pre * offset + factor;
+            m_result.hasScaling = true;
+        } else {
+            m_result.scaling.type = (factor != 1.0 || offset != 0.0)
+                                    ? CompuMethod::Type::Linear
+                                    : CompuMethod::Type::Identical;
+            m_result.hasScaling = (m_result.scaling.type != CompuMethod::Type::Identical);
+        }
     }
-    m_result.hasScaling = (m_result.scaling.type != CompuMethod::Type::Identical);
 }
 
 void MapPropertiesDialog::collectAxis(bool isX)
@@ -733,6 +888,7 @@ void MapPropertiesDialog::collectAxis(bool isX)
     QCheckBox      *reverseCheck= isX ? m_xReverseCheck: m_yReverseCheck;
     QDoubleSpinBox *factorSpin = isX ? m_xFactorSpin : m_yFactorSpin;
     QDoubleSpinBox *offsetSpin = isX ? m_xOffsetSpin : m_yOffsetSpin;
+    QDoubleSpinBox *preOffsetSpin = isX ? m_xPreOffsetSpin : m_yPreOffsetSpin;
     QSpinBox       *precSpin   = isX ? m_xPrecSpin   : m_yPrecSpin;
 
     ax.inputName     = descEdit->text().trimmed();
@@ -753,18 +909,33 @@ void MapPropertiesDialog::collectAxis(bool isX)
         if (okHex) m_result.setSideProp(isX ? "StuetzX.SignaturByte" : "StuetzY.SignaturByte", sig);
     }
     ax.ptsSigned = signCheck->isChecked();
-    if (recipCheck) m_result.setSideProp(isX ? "StuetzX.bKehrwert" : "StuetzY.bKehrwert", recipCheck->isChecked() ? 1 : 0);
-    if (reverseCheck) m_result.setSideProp(isX ? "StuetzX.bRueckwaerts" : "StuetzY.bRueckwaerts", reverseCheck->isChecked() ? 1 : 0);
+    ax.reverse    = reverseCheck && reverseCheck->isChecked();
 
-    ax.scaling.linA   = factorSpin->value();
-    ax.scaling.linB   = offsetSpin->value();
-    ax.scaling.format = formatFromPrecision(precSpin->value());
-    if (ax.scaling.linA != 1.0 || ax.scaling.linB != 0.0) {
-        ax.scaling.type = CompuMethod::Type::Linear;
-    } else {
-        ax.scaling.type = CompuMethod::Type::Identical;
+    const bool &locked = isX ? m_xScalingLocked : m_yScalingLocked;
+    if (!locked) {
+        const double factor = factorSpin->value();
+        const double offset = offsetSpin->value();
+        const double pre    = preOffsetSpin ? preOffsetSpin->value() : 0.0;
+        const bool   recip  = recipCheck && recipCheck->isChecked();
+        ax.scaling.linA   = factor;
+        ax.scaling.linB   = offset;
+        ax.scaling.format = formatFromPrecision(precSpin->value());
+        if (recip) {
+            ax.scaling.type = CompuMethod::Type::RationalFunction;
+            ax.scaling.rfA = 0.0;
+            ax.scaling.rfD = 0.0;
+            ax.scaling.rfE = 1.0;
+            ax.scaling.rfB = -pre;
+            ax.scaling.rfF = -offset;
+            ax.scaling.rfC = pre * offset + factor;
+            ax.hasScaling = true;
+        } else {
+            ax.scaling.type = (factor != 1.0 || offset != 0.0)
+                              ? CompuMethod::Type::Linear
+                              : CompuMethod::Type::Identical;
+            ax.hasScaling = (ax.scaling.type != CompuMethod::Type::Identical);
+        }
     }
-    ax.hasScaling = (ax.scaling.type != CompuMethod::Type::Identical);
 }
 
 void MapPropertiesDialog::collectComment()
@@ -772,11 +943,74 @@ void MapPropertiesDialog::collectComment()
     m_result.userNotes = m_commentEdit->toPlainText();
 }
 
+void MapPropertiesDialog::onTypeChanged()
+{
+    if (!m_typeCombo) return;
+    const QString now = m_typeCombo->currentText();
+    const bool wasTwoD = (m_lastType == QStringLiteral("MAP")
+                          || m_lastType == QStringLiteral("2D Inverse"));
+    const bool isTwoD  = (now == QStringLiteral("MAP")
+                          || now == QStringLiteral("2D Inverse"));
+    // WinOLS swaps the two component axes (interpretation) when toggling
+    // 2D <-> 2D Inverse.  romHEX stores the transpose instead: swap both the
+    // axis data and the dimensions so the point counts stay consistent.
+    if (now != m_lastType && wasTwoD && isTwoD) {
+        std::swap(m_result.xAxis, m_result.yAxis);
+        std::swap(m_result.dimensions.x, m_result.dimensions.y);
+        {
+            QSignalBlocker b1(m_colsSpin), b2(m_rowsSpin);
+            m_colsSpin->setValue(m_result.dimensions.x);
+            m_rowsSpin->setValue(m_result.dimensions.y);
+        }
+        populateAxis(true);
+        populateAxis(false);
+    }
+    m_lastType = now;
+}
+
+void MapPropertiesDialog::deriveTypeFromDims()
+{
+    if (!m_typeCombo || !m_colsSpin || !m_rowsSpin) return;
+    const int cols = m_colsSpin->value();
+    const int rows = m_rowsSpin->value();
+    const QString derived = (cols <= 1 && rows <= 1) ? QStringLiteral("VALUE")
+                          : (rows <= 1)              ? QStringLiteral("CURVE")
+                                                     : QStringLiteral("MAP");
+    const int idx = m_typeCombo->findText(derived);
+    if (idx >= 0 && m_typeCombo->currentIndex() != idx) {
+        QSignalBlocker block(m_typeCombo);
+        m_typeCombo->setCurrentIndex(idx);
+    }
+}
+
+bool MapPropertiesDialog::axisShown(bool isX) const
+{
+    // The map TYPE alone determines the axis structure -- a 1x1 grid can still
+    // be one- or two-dimensional.  WinOLS types:
+    //   VALUE                single value     -> no axes
+    //   CURVE                one-dimensional  -> one axis (the X / Stuetz axis)
+    //   MAP / 2D Inverse     two-dimensional  -> both axes
+    // Everything else (VAL_BLK / 3D / unknown) is treated as two-dimensional.
+    const QString t = m_typeCombo ? m_typeCombo->currentText() : m_result.type;
+    if (t == QStringLiteral("VALUE"))
+        return false;
+    if (t == QStringLiteral("CURVE"))
+        return isX;
+    return true;
+}
+
+void MapPropertiesDialog::updateAxisTabVisibility()
+{
+    if (!m_tabs) return;
+    if (m_xAxisTab) m_tabs->setTabVisible(m_tabs->indexOf(m_xAxisTab), axisShown(true));
+    if (m_yAxisTab) m_tabs->setTabVisible(m_tabs->indexOf(m_yAxisTab), axisShown(false));
+}
+
 void MapPropertiesDialog::apply()
 {
     collectMap();
-    collectAxis(true);
-    collectAxis(false);
+    if (axisShown(true))  collectAxis(true);
+    if (axisShown(false)) collectAxis(false);
     collectComment();
     accept();
 }

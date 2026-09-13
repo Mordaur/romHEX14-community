@@ -67,3 +67,6 @@ wols_inspect/
 .agents/
 analysis/
 *.pdf
+
+# Local bug tracking / scratch tickets — never commit
+.scratch/

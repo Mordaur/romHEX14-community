@@ -308,9 +308,11 @@ void bindConstants(sol::state &L)
     L["ePRAccessMapList"]        = 0x1000;
 
     // ── Map create helpers (referenced by sample 08) ──
-    L["eZweidim"]    = 2;    // MAP    (see mapTypeFromWinOlsEnum)
-    L["eEindim"]     = 1;    // CURVE
-    L["eAchse"]      = 3;    // AXIS
+    // WinOLS KennTyp enum (see mapTypeFromWinOlsEnum / FUN_7ff6e2646af8).
+    L["eEinzel"]     = 2;    // VALUE (single value)
+    L["eEindim"]     = 3;    // CURVE (one-dimensional)
+    L["eZweidim"]    = 4;    // MAP   (two-dimensional)
+    L["eZweiInv"]    = 5;    // 2D Inverse
     L["eViewText"]   = 1;
     L["eViewHex"]    = 3;
     L["eBars"]       = 2;

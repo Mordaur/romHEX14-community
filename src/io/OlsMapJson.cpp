@@ -290,7 +290,7 @@ void exportAxis(QJsonObject &o, const QString &prefix, const AxisInfo &ax,
     const int prec = precisionFor(ax.scaling, ax.hasScaling, relevant ? 2 : 0);
     const bool inRom = relevant && ax.hasPtsAddress && ax.ptsAddress != 0;
 
-    QString unit = ax.hasScaling ? ax.scaling.unit : QString();
+    QString unit = ax.scaling.unit;
     if (unit.isEmpty()) unit = QStringLiteral("-");
 
     put("DataHeader",    QStringLiteral("0"));
@@ -472,7 +472,7 @@ QByteArray exportToJson(const QVector<MapInfo> &maps, const ExportOptions &opt)
         o.insert(QLatin1String("Fieldvalues.Name"),     QString());
         o.insert(QLatin1String("Fieldvalues.Offset"),   formatDecimal(offset, 6, opt.decimalComma));
         o.insert(QLatin1String("Fieldvalues.StartAddr"), formatAddress(m.cellDataStart()));
-        o.insert(QLatin1String("Fieldvalues.Unit"),     m.hasScaling ? m.scaling.unit : QString());
+        o.insert(QLatin1String("Fieldvalues.Unit"),     m.scaling.unit);
         o.insert(QLatin1String("FolderName"),           m.folderPath);
         o.insert(QLatin1String("IdName"),               m.id);
         o.insert(QLatin1String("LineSkipBytes"),        QStringLiteral("0"));

@@ -130,6 +130,8 @@ struct AxisInfo {
     // the ptsDataSize/ptsSigned pair instead).
     uint32_t    ptsDataType = 0;
     bool        ptsBigEndian = false; // true for BE variants of ptsDataType
+    bool        reverse = false;      // WinOLS StuetzX/Y.bRueckwaerts (mirror/backwards)
+    int         radix = 10;           // WinOLS StuetzX/Y.Radix (10/16/2)
 
     bool hasValues() const {
         return !fixedValues.isEmpty() || hasPtsAddress;
@@ -140,7 +142,10 @@ struct MapInfo {
     QString name;
     QString id;            // WinOLS Technical Identifier / Map ID (e.g. "med17.9_compress")
     QString description;
-    QString type;          // MAP, CURVE, VALUE, VAL_BLK
+    QString type;          // MAP, CURVE, VALUE, VAL_BLK, "2D Inverse"
+                           // WinOLS eZweiInv is an axis-block interpretation; romHEX
+                           // stores the equivalent transpose (axes + dimensions swapped
+                           // when the user toggles MAP <-> 2D Inverse in Properties).
     int markerPos = 0;     // OLS record marker file offset
     uint32_t rawAddress = 0;
     uint32_t address = 0;  // file offset (rawAddress - baseAddress)
@@ -148,6 +153,14 @@ struct MapInfo {
     MapDimensions dimensions;
     int dataSize = 2;      // 1, 2, or 4 bytes per element (derived from cellDataType for OLS format)
     bool dataSigned = false; // true for SBYTE/SWORD/SLONG datatypes (or OLS cell flag at +261)
+
+    // WinOLS map view flags / display radix (persisted).  Verified offsets in
+    // ols.64Bit.unpacked.exe: bDelta +0x106, bProzent +0x107, bOriginalWerte
+    // +0x10a, Radix +0xa4 (10/16/2).
+    bool viewDifference     = false;   // bDelta
+    bool viewPercent        = false;   // bProzent
+    bool viewOriginalValues = false;   // bOriginalWerte
+    int  displayRadix       = 10;      // Radix: 10, 16 or 2
     CompuMethod scaling;
     bool hasScaling = false;
     AxisInfo xAxis;             // column axis (first  AXIS_DESCR)
@@ -211,24 +224,32 @@ struct MapInfo {
     }
 };
 
-// WinOLS map-type enum ↔ romHEX14 string-typed MapInfo::type bridge.
-// WinOLS uses integer enum (eEindim=curve, eZweidim=map, eAchse=axis);
-// our MapInfo::type is a string ("MAP"/"CURVE"/"VAL_BLK"/"AXIS"/"VALUE").
-// These free functions translate between them — Sprint L spec §5.0.3.
+// WinOLS KennTyp enum ↔ romHEX14 string-typed MapInfo::type bridge.
+// Verified against WinOLS ols.64Bit.unpacked.exe (FUN_7ff6e2646af8):
+//   1 = eHexDump, 2 = eEinzel, 3 = eEindim, 4 = eZweidim, 5 = eZweiInv.
+// (romHEX has no "axis" KennTyp; unknown/other values map to VALUE.)
 inline QString mapTypeFromWinOlsEnum(int e) {
     switch (e) {
-    case 1: return QStringLiteral("CURVE");   // eEindim
-    case 2: return QStringLiteral("MAP");     // eZweidim
-    case 3: return QStringLiteral("AXIS");    // eAchse
-    default: return QStringLiteral("VALUE");
+    case 2: return QStringLiteral("VALUE");        // eEinzel (single value)
+    case 3: return QStringLiteral("CURVE");        // eEindim (one-dimensional)
+    case 4: return QStringLiteral("MAP");          // eZweidim (two-dimensional)
+    case 5: return QStringLiteral("2D Inverse");   // eZweiInv
+    default: return QStringLiteral("VALUE");       // eKennTypNone / eHexDump
     }
 }
 
 inline int mapTypeToWinOlsEnum(const QString &t) {
-    if (t == QStringLiteral("CURVE"))   return 1;
-    if (t == QStringLiteral("MAP"))     return 2;
-    if (t == QStringLiteral("AXIS"))    return 3;
-    return 0;
+    if (t == QStringLiteral("VALUE"))       return 2;   // eEinzel
+    if (t == QStringLiteral("CURVE"))       return 3;   // eEindim
+    if (t == QStringLiteral("MAP"))         return 4;   // eZweidim
+    if (t == QStringLiteral("2D Inverse"))  return 5;   // eZweiInv
+    return 0;                                            // eKennTypNone
+}
+
+// WinOLS mirror/reverse (StuetzX/Y.bRueckwaerts): map a display index to the
+// source index along one axis. Shared by the editor so it can be unit-tested.
+inline int reversedAxisIndex(int index, int count, bool reverse) {
+    return (reverse && count > 0) ? (count - 1 - index) : index;
 }
 
 struct MapRegion {

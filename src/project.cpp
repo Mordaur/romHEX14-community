@@ -263,7 +263,7 @@ static void cborWriteCompuMethodFull(QCborStreamWriter &w, const CompuMethod &cm
 
 static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
 {
-    w.startMap(11);
+    w.startMap(13);
     w.append(QLatin1String("inputName"));    w.append(ax.inputName);
     w.append(QLatin1String("hasScaling"));   w.append(ax.hasScaling);
     w.append(QLatin1String("scaling"));      cborWriteCompuMethodFull(w, ax.scaling);
@@ -274,6 +274,8 @@ static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
     w.append(QLatin1String("ptsSigned"));    w.append(ax.ptsSigned);
     w.append(QLatin1String("ptsDType"));     w.append(static_cast<qint64>(ax.ptsDataType));
     w.append(QLatin1String("ptsBigEndian")); w.append(ax.ptsBigEndian);
+    w.append(QLatin1String("reverse"));      w.append(ax.reverse);
+    w.append(QLatin1String("radix"));        w.append(ax.radix);
     w.append(QLatin1String("fixedValues"));
     w.startArray(static_cast<quint64>(ax.fixedValues.size()));
     for (double v : ax.fixedValues)
@@ -284,7 +286,7 @@ static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
 
 static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
 {
-    w.startMap(22);
+    w.startMap(26);
     w.append(QLatin1String("name"));        w.append(m.name);
     w.append(QLatin1String("id"));          w.append(m.id);
     w.append(QLatin1String("desc"));        w.append(m.description);
@@ -296,6 +298,10 @@ static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
     w.append(QLatin1String("dy"));          w.append(m.dimensions.y);
     w.append(QLatin1String("dsize"));       w.append(m.dataSize);
     w.append(QLatin1String("dataSigned"));  w.append(m.dataSigned);
+    w.append(QLatin1String("vDiff"));       w.append(m.viewDifference);
+    w.append(QLatin1String("vPct"));        w.append(m.viewPercent);
+    w.append(QLatin1String("vOrig"));       w.append(m.viewOriginalValues);
+    w.append(QLatin1String("radix"));       w.append(m.displayRadix);
     w.append(QLatin1String("cellDType"));   w.append(static_cast<qint64>(m.cellDataType));
     w.append(QLatin1String("cellBigEndian")); w.append(m.cellBigEndian);
     w.append(QLatin1String("hasScaling"));  w.append(m.hasScaling);
@@ -822,6 +828,8 @@ static AxisInfo decodeAxisInfo(const QCborMap &m)
     ax.ptsSigned    = m[QLatin1String("ptsSigned")].toBool();
     ax.ptsDataType  = static_cast<uint32_t>(m[QLatin1String("ptsDType")].toInteger());
     ax.ptsBigEndian = m[QLatin1String("ptsBigEndian")].toBool();
+    ax.reverse      = m[QLatin1String("reverse")].toBool();
+    ax.radix        = static_cast<int>(m[QLatin1String("radix")].toInteger(10));
 
     const QCborArray fv = m[QLatin1String("fixedValues")].toArray();
     for (const auto &v : fv)
@@ -844,6 +852,10 @@ static MapInfo decodeMapInfo(const QCborMap &m)
                           static_cast<int>(m[QLatin1String("dy")].toInteger(1)) };
     mi.dataSize       = static_cast<int>(m[QLatin1String("dsize")].toInteger(2));
     mi.dataSigned     = m[QLatin1String("dataSigned")].toBool();
+    mi.viewDifference     = m[QLatin1String("vDiff")].toBool();
+    mi.viewPercent        = m[QLatin1String("vPct")].toBool();
+    mi.viewOriginalValues = m[QLatin1String("vOrig")].toBool();
+    mi.displayRadix       = static_cast<int>(m[QLatin1String("radix")].toInteger(10));
     mi.cellDataType   = static_cast<uint32_t>(m[QLatin1String("cellDType")].toInteger());
     mi.cellBigEndian  = m[QLatin1String("cellBigEndian")].toBool();
     mi.hasScaling     = m[QLatin1String("hasScaling")].toBool();
@@ -1222,6 +1234,8 @@ static QJsonObject saveAxisInfo(const AxisInfo &ax)
     o["ptsSigned"]    = ax.ptsSigned;
     o["ptsDType"]     = static_cast<int>(ax.ptsDataType);
     o["ptsBigEndian"] = ax.ptsBigEndian;
+    if (ax.reverse) o["reverse"] = true;
+    if (ax.radix != 10) o["radix"] = ax.radix;
     QJsonArray fv;
     for (double v : ax.fixedValues) fv.append(v);
     o["fixedValues"]  = fv;
@@ -1241,6 +1255,8 @@ static AxisInfo loadAxisInfo(const QJsonObject &o)
     ax.ptsSigned    = o["ptsSigned"].toBool(false);
     ax.ptsDataType  = static_cast<uint32_t>(o["ptsDType"].toInt());
     ax.ptsBigEndian = o["ptsBigEndian"].toBool(false);
+    ax.reverse      = o["reverse"].toBool(false);
+    ax.radix        = o["radix"].toInt(10);
     for (const auto &v : o["fixedValues"].toArray())
         ax.fixedValues.append(v.toDouble());
     return ax;
@@ -1259,6 +1275,10 @@ static QJsonObject saveMapInfo(const MapInfo &m)
     o["dsize"]      = m.dataSize;
     o["cellDType"]  = static_cast<int>(m.cellDataType);
     o["cellBigEndian"] = m.cellBigEndian;
+    if (m.viewDifference)     o["vDiff"] = true;
+    if (m.viewPercent)        o["vPct"]  = true;
+    if (m.viewOriginalValues) o["vOrig"] = true;
+    if (m.displayRadix != 10) o["radix"] = m.displayRadix;
     o["dx"]         = m.dimensions.x;
     o["dy"]         = m.dimensions.y;
     o["dataOff"]    = (int)m.mapDataOffset;
@@ -1290,6 +1310,10 @@ static MapInfo loadMapInfo(const QJsonObject &o)
     m.dataSize       = o["dsize"].toInt(2);
     m.cellDataType   = static_cast<uint32_t>(o["cellDType"].toInt());
     m.cellBigEndian  = o["cellBigEndian"].toBool(false);
+    m.viewDifference     = o["vDiff"].toBool(false);
+    m.viewPercent        = o["vPct"].toBool(false);
+    m.viewOriginalValues = o["vOrig"].toBool(false);
+    m.displayRadix       = o["radix"].toInt(10);
     m.dimensions     = { o["dx"].toInt(1), o["dy"].toInt(1) };
     m.mapDataOffset  = (uint32_t)o["dataOff"].toInt(0);
     m.hasScaling     = o["hasScaling"].toBool();

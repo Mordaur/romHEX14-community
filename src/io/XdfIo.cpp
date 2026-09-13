@@ -336,10 +336,14 @@ ImportResult importFromXml(const QByteArray &xml)
                         ax.hasScaling   = true;
                         ax.scaling.type = CompuMethod::Type::Linear;
                         ax.scaling.linA = eqA; ax.scaling.linB = eqB;
-                        ax.scaling.unit = pendingUnits;
                     }
-                    if (!pendingUnits.isEmpty() && pendingUnits != QLatin1String("-"))
-                        ax.inputName = pendingUnits;
+                    // XDF has no axis quantity name; keep the unit in scaling.unit and
+                    // use the axis id (X/Y) as the display name (avoids "rpm  [rpm]").
+                    if (!pendingUnits.isEmpty() && pendingUnits != QLatin1String("-")) {
+                        ax.scaling.unit = pendingUnits;
+                        if (ax.inputName.isEmpty() && !curAxis.isEmpty())
+                            ax.inputName = curAxis.toUpper();
+                    }
                 }
                 curAxis.clear(); axisHasEmbedded = false; pendingUnits.clear();
                 axisIndexCount = 0; axisLabels.clear();

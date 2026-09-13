@@ -1168,13 +1168,20 @@ void MapEditorView::showMap(const QByteArray &romData, const MapInfo &map,
         m_undoStack.clear();
         m_redoStack.clear();
         updateUndoRedoButtons();
-        m_showingOriginal = false;
+        // Initialise the view from the map's persisted WinOLS view flags
+        // (bOriginalWerte / bDelta / bProzent).
+        const bool showOrig = map.viewOriginalValues;
+        DisplayMode mode = DisplayMode::Values;
+        if (showOrig)                 mode = DisplayMode::Values;
+        else if (map.viewDifference)  mode = DisplayMode::DeltaAbs;
+        else if (map.viewPercent)     mode = DisplayMode::DeltaPct;
+        m_showingOriginal = showOrig;
         m_btnOri->blockSignals(true);
-        m_btnOri->setChecked(false);
+        m_btnOri->setChecked(showOrig);
         m_btnOri->blockSignals(false);
-        m_displayMode = DisplayMode::Values;
+        m_displayMode = mode;
         m_diffCombo->blockSignals(true);
-        m_diffCombo->setCurrentIndex(0);
+        m_diffCombo->setCurrentIndex(int(m_displayMode));
         m_diffCombo->blockSignals(false);
     }
 
@@ -1192,7 +1199,7 @@ void MapEditorView::showMap(const QByteArray &romData, const MapInfo &map,
     auto unitStr = [](const AxisInfo &ax) -> QString {
         if (ax.inputName.isEmpty() || ax.inputName == "NO_INPUT_QUANTITY") return {};
         QString s = ax.inputName;
-        if (ax.hasScaling && !ax.scaling.unit.isEmpty()) s += " [" + ax.scaling.unit + "]";
+        if (!ax.scaling.unit.isEmpty()) s += " [" + ax.scaling.unit + "]";
         return s;
     };
     QString xs = unitStr(map.xAxis), ys = unitStr(map.yAxis);
@@ -1202,8 +1209,7 @@ void MapEditorView::showMap(const QByteArray &romData, const MapInfo &map,
     else if (!ys.isEmpty()) axes = "  (" + ys + ")";
 
     QString zUnit;
-    if (map.hasScaling && map.scaling.type != CompuMethod::Type::Identical
-            && !map.scaling.unit.isEmpty())
+    if (!map.scaling.unit.isEmpty())
         zUnit = "  [" + map.scaling.unit + "]";
 
     setWindowTitle(QString("%1  ·  %2  %3×%4%5%6")
@@ -1393,7 +1399,7 @@ void MapEditorView::buildTable()
 
     if (!std::isfinite(minP) || !std::isfinite(maxP)) minP = maxP = 0.0;
     const double range = (maxP > minP) ? (maxP - minP) : 1.0;
-    const QString unit = (scaled && !cm.unit.isEmpty()) ? cm.unit : QString();
+    const QString unit = !cm.unit.isEmpty() ? cm.unit : QString();
 
     // ── Difference view: per-cell delta (or %) vs the original ROM ──────────
     const bool rawMode = m_displayMode == DisplayMode::RawHex
@@ -1440,7 +1446,7 @@ void MapEditorView::buildTable()
     auto fmtAx = [](const AxisInfo &ax) -> QString {
         if (ax.inputName.isEmpty() || ax.inputName == "NO_INPUT_QUANTITY") return {};
         QString s = ax.inputName;
-        if (ax.hasScaling && !ax.scaling.unit.isEmpty()) s += "  [" + ax.scaling.unit + "]";
+        if (!ax.scaling.unit.isEmpty()) s += "  [" + ax.scaling.unit + "]";
         return s;
     };
     QString xU = fmtAx(m_map.xAxis), yU = fmtAx(m_map.yAxis);
@@ -1455,20 +1461,29 @@ void MapEditorView::buildTable()
 
     // Axis tick helper
     auto axLabel = [&](const AxisInfo &ax, int idx) -> QString {
-        double rv = idx;
+        const int n = !ax.fixedValues.isEmpty() ? ax.fixedValues.size()
+                  : (ax.hasPtsAddress && ax.ptsCount > 0 ? ax.ptsCount : 0);
+        const int i = reversedAxisIndex(idx, n, ax.reverse);
+        double rv = i;
         bool have = false;
-        if (!ax.fixedValues.isEmpty() && idx < ax.fixedValues.size()) {
-            rv = ax.fixedValues[idx]; have = true;
+        if (!ax.fixedValues.isEmpty() && i < ax.fixedValues.size()) {
+            rv = ax.fixedValues[i]; have = true;
         } else if (ax.hasPtsAddress) {
-            uint32_t off = ax.ptsAddress + uint32_t(idx) * ax.ptsDataSize;
+            uint32_t off = ax.ptsAddress + uint32_t(i) * ax.ptsDataSize;
             if (off + ax.ptsDataSize <= uint32_t(dlen)) {
                 rv = readRomValueAsDouble(raw, dlen, off, ax.ptsDataSize, axisByteOrder(ax, m_byteOrder), ax.ptsSigned);
                 have = true;
             }
         }
-        if (!have) return QString::number(idx);
+        if (!have) return QString::number(i);
         double phys = (ax.hasScaling && ax.scaling.type != CompuMethod::Type::Identical)
                       ? ax.scaling.toPhysical(rv) : rv;
+        // WinOLS StuetzX/Y.Radix: hex/binary render the truncated integer.
+        if (ax.radix == 16 || ax.radix == 2) {
+            const qint64 iv = static_cast<qint64>(phys);
+            return ax.ptsSigned ? QString::number(iv, ax.radix).toUpper()
+                                : QString::number(static_cast<quint64>(iv), ax.radix).toUpper();
+        }
         return ax.hasScaling ? ax.scaling.formatValue(phys) : QString::number(int(phys));
     };
 
@@ -2018,8 +2033,18 @@ uint32_t MapEditorView::visualCellOffset(int row, int col) const
     const int index = row * displayColumns() + col;
     const int nativeRow = index / nativeCols;
     const int nativeCol = index % nativeCols;
+    // WinOLS StuetzX/Y.bRueckwaerts: read the axis in reverse (mirror) order.
+    const bool revX = m_map.xAxis.reverse;
+    const bool revY = m_map.yAxis.reverse;
+    if (!revX && !revY) {
+        const int storageIndex = m_map.columnMajor
+            ? nativeCol * nativeRows + nativeRow : index;
+        return m_map.cellDataStart() + uint32_t(storageIndex) * m_cellSize;
+    }
+    const int srcRow = reversedAxisIndex(nativeRow, nativeRows, revY);
+    const int srcCol = reversedAxisIndex(nativeCol, nativeCols, revX);
     const int storageIndex = m_map.columnMajor
-        ? nativeCol * nativeRows + nativeRow : index;
+        ? srcCol * nativeRows + srcRow : srcRow * nativeCols + srcCol;
     return m_map.cellDataStart() + uint32_t(storageIndex) * m_cellSize;
 }
 
