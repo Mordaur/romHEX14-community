@@ -718,7 +718,8 @@ QVector<MapInfo> parseMapObjects(
             return maps;
         }
         if (schemaVersion >= 298) cursor += 4; // +0x58
-        const int32_t precision = schemaVersion >= 299 ? peekI32(payload, cursor) : -1;
+        // +0x11C (gate 299) has no confirmed semantics (doc 07 A7 marks the
+        // old "precision" guess as unverified); consumed structurally only.
         if (schemaVersion >= 299) cursor += 4; // +0x11c
         cursor += c5cBytes; // +0x5c (gate 94)
         const bool boolAt50 = b50Bytes && payload.at(int(cursor)) != 0; // +50 (gate 74)
@@ -754,6 +755,9 @@ QVector<MapInfo> parseMapObjects(
         cursor += 4; // +104..+107
         const int32_t wireColumns = peekI32(payload, cursor);
         const int32_t rows = peekI32(payload, cursor + 4);
+        // Native `Nachkommastellen` (decimal places) is +0x198 (doc 01
+        // CONFIRMED); it follows +0x18C in the unconditional record core.
+        const int32_t displayPrecision = peekI32(payload, cursor + 16);
         cursor += 8 + 8 + 4; // dimensions, raw +18C, +198
         // KpMapObjectCodec applies this sole dimension normalization after
         // deserializing both axis descriptors.  It does not impose the old
@@ -927,7 +931,7 @@ QVector<MapInfo> parseMapObjects(
         map.setSideProp(QStringLiteral("kpMapScaleExtra"), scaleExtra);
         map.setSideProp(QStringLiteral("kpMapStart"), mapStart);
         map.setSideProp(QStringLiteral("kpMapEnd"), mapEnd);
-        map.setSideProp(QStringLiteral("kpMapPrecisionRaw"), precision);
+        map.setSideProp(QStringLiteral("kpMapPrecisionRaw"), displayPrecision);
         map.setSideProp(QStringLiteral("kpMapBool50"), boolAt50);
         map.setSideProp(QStringLiteral("kpPostAxisWordVectorCount"), wordVectorCount);
         map.setSideProp(QStringLiteral("kpPostAxisStringVectorCount"), stringVectorCount);
@@ -972,8 +976,8 @@ QVector<MapInfo> parseMapObjects(
                 map.scaling.linB = offset;
                 map.hasScaling = factor != 1.0 || offset != 0.0;
             }
-            if (precision >= 0 && precision <= 6)
-                map.scaling.format = QStringLiteral("1.%1f").arg(precision);
+            if (displayPrecision >= 0 && displayPrecision <= 9)
+                map.scaling.format = QStringLiteral("1.%1f").arg(displayPrecision);
         }
         if (!unit.text.isEmpty())
             map.scaling.unit = unit.text;
@@ -1194,6 +1198,7 @@ QVector<MapInfo> parseMapObjects292(
         cursor += 4; // +0x104..+0x107
         const int32_t wireColumns = peekI32(payload, cursor);
         const int32_t rows = peekI32(payload, cursor + 4);
+        const int32_t displayPrecision292 = peekI32(payload, cursor + 16); // +0x198
         cursor += 8 + 8 + 4; // dimensions, +0x18c, +0x198
         const int32_t columns = wireColumns > 0x4000 ? 0x4000 : wireColumns;
 
@@ -1306,6 +1311,10 @@ QVector<MapInfo> parseMapObjects292(
                 map.scaling.linB = offset;
                 map.hasScaling = factor != 1.0 || offset != 0.0;
             }
+        }
+        if (displayPrecision292 >= 0 && displayPrecision292 <= 9) {
+            map.scaling.format = QStringLiteral("1.%1f").arg(displayPrecision292);
+            map.setSideProp(QStringLiteral("kpMapPrecisionRaw"), displayPrecision292);
         }
         if (!unit.text.isEmpty())
             map.scaling.unit = unit.text;
