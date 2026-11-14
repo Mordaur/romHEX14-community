@@ -747,6 +747,7 @@ target_link_libraries(test_xdf PRIVATE Qt6::Core Qt6::Gui)
 
 add_executable(test_project_versions tests/test_project_versions.cpp
     src/project.cpp
+    src/io/ols/OlsProjectBuilder.cpp
     src/io/rx14container.cpp
     src/annotations/AnnotationStore.cpp
     src/util/Blake3.cpp

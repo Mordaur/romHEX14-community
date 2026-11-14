@@ -8,8 +8,11 @@
 // the active buffer, and As original / Swap follow the native semantics.
 #include <QCoreApplication>
 #include <QDebug>
+#include <QBuffer>
 
 #include "../src/project.h"
+#include "../src/io/ols/OlsProjectImporter.h"
+#include "../src/io/ols/OlsProjectBuilder.h"
 
 static int failures = 0, passes = 0;
 #define CHECK(cond, msg) do { \
@@ -110,12 +113,75 @@ static void testOperations()
     CHECK(!one.deleteVersion(0), "last version cannot be deleted");
 }
 
+static void testOlsImportVersions()
+{
+    qDebug() << "\n=== OLS multi-version import ===";
+    ols::OlsImportResult res;
+    auto makeVersion = [](const QString &name, char fill) {
+        ols::OlsVersion v;
+        v.name = name;
+        v.romData = rom(fill);
+        return v;
+    };
+    res.versions.append(makeVersion(QStringLiteral("folder1\\Original"), 'A'));
+    res.versions.append(makeVersion(QStringLiteral("folder1\\Tune"),     'B'));
+    res.versions.append(makeVersion(QStringLiteral("folder2\\Tune2"),    'C'));
+
+    const QVector<Project *> projects =
+        ols::buildProjectsFromOlsImport(res, QStringLiteral("/tmp/x.ols"), nullptr);
+    CHECK(projects.size() == 1, "one project per OLS file");
+    if (projects.size() == 1) {
+        Project *p = projects.first();
+        CHECK(p->versions.size() == 3, "all OLS versions imported");
+        CHECK(p->activeVersionIndex() == 0 && p->originalVersionIndex() == 0,
+              "version 0 is active and original");
+        CHECK(p->currentData == rom('A') && p->versionData(1) == rom('B')
+                  && p->versionData(2) == rom('C'),
+              "per-version ROM data mapped");
+        delete p;
+    }
+}
+
+static void testSaveLoadRoundTrip()
+{
+    qDebug() << "\n=== .rx14proj version round-trip ===";
+    Project p;
+    p.filePath = QStringLiteral("/tmp/version-test.rx14proj");
+    p.name = QStringLiteral("VersionTest");
+    p.currentData  = rom('A');
+    p.originalData = rom('A');
+    p.finalizeVersionModel();
+    p.duplicateVersion(0, QStringLiteral("Tune"));
+    p.currentData[0] = 'T';
+    p.commitActiveVersion();
+
+    QBuffer buf;
+    buf.open(QIODevice::ReadWrite);
+    QString err;
+    CHECK(p.saveToStream(&buf, &err), QString("saveToStream: %1").arg(err));
+
+    buf.seek(0);
+    Project *loaded = Project::loadFromStream(&buf);
+    CHECK(loaded != nullptr, "loadFromStream succeeds");
+    if (loaded) {
+        CHECK(loaded->versions.size() == 2, "versions persisted");
+        CHECK(loaded->activeVersionIndex() == 1
+                  && loaded->originalVersionIndex() == 0,
+              "active/original indices persisted");
+        CHECK(loaded->currentData[0] == 'T' && loaded->originalData == rom('A'),
+              "active buffer and original reference restored");
+        delete loaded;
+    }
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     testMigration();
     testSwitchCommits();
     testOperations();
+    testOlsImportVersions();
+    testSaveLoadRoundTrip();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }
