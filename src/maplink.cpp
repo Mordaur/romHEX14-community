@@ -17,9 +17,11 @@ double axisValue(const AxisInfo &ax, const QByteArray &data,
     const int i = reversedAxisIndex(index, count, ax.reverse);
     double raw = i;
     bool have = false;
+    bool fromFixed = false;
     if (!ax.fixedValues.isEmpty() && i < ax.fixedValues.size()) {
         raw = ax.fixedValues[i];
         have = true;
+        fromFixed = true;
     } else if (ax.hasPtsAddress && i < ax.ptsCount) {
         const int offset = int(ax.ptsAddress) + i * qMax(1, ax.ptsDataSize);
         if (offset >= 0 && offset + qMax(1, ax.ptsDataSize) <= data.size()) {
@@ -31,6 +33,7 @@ double axisValue(const AxisInfo &ax, const QByteArray &data,
         }
     }
     if (!have) return 0.0;
+    if (fromFixed && ax.fixedValuesArePhysical) return raw;
     return (ax.hasScaling && ax.scaling.type != CompuMethod::Type::Identical)
         ? ax.scaling.toPhysical(raw) : raw;
 }

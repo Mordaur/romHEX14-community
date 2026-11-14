@@ -559,9 +559,11 @@ static AxisInfo buildAxisInfo(const A2LAxisDesc &ad,
         ai.hasScaling = true;
     }
 
-    // Fixed values from A2L (FIX_AXIS_PAR / FIX_AXIS_PAR_DIST)
+    // Fixed values from A2L (FIX_AXIS_PAR / FIX_AXIS_PAR_DIST) — already
+    // physical, unlike OLS breakpoints which are raw.
     if (!ad.fixedValues.isEmpty()) {
         ai.fixedValues = ad.fixedValues;
+        ai.fixedValuesArePhysical = true;
     }
 
     // AXIS_PTS reference → read later from ROM

@@ -1497,8 +1497,9 @@ void MapEditorView::buildTable()
         const int i = reversedAxisIndex(idx, n, ax.reverse);
         double rv = i;
         bool have = false;
+        bool fromFixed = false;
         if (!ax.fixedValues.isEmpty() && i < ax.fixedValues.size()) {
-            rv = ax.fixedValues[i]; have = true;
+            rv = ax.fixedValues[i]; have = true; fromFixed = true;
         } else if (ax.hasPtsAddress) {
             uint32_t off = ax.ptsAddress + uint32_t(i) * ax.ptsDataSize;
             if (off + ax.ptsDataSize <= uint32_t(dlen)) {
@@ -1509,8 +1510,9 @@ void MapEditorView::buildTable()
             }
         }
         if (!have) return QString::number(i);
-        double phys = (ax.hasScaling && ax.scaling.type != CompuMethod::Type::Identical)
-                      ? ax.scaling.toPhysical(rv) : rv;
+        double phys = (fromFixed && ax.fixedValuesArePhysical) ? rv
+                    : ((ax.hasScaling && ax.scaling.type != CompuMethod::Type::Identical)
+                       ? ax.scaling.toPhysical(rv) : rv);
         // WinOLS StuetzX/Y.Radix: hex/binary render the truncated integer.
         if (ax.radix == 16 || ax.radix == 2) {
             const qint64 iv = static_cast<qint64>(phys);

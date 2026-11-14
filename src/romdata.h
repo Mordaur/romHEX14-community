@@ -133,6 +133,8 @@ struct AxisInfo {
     bool hasValues() const {
         return !fixedValues.isEmpty() || hasPtsAddress;
     }
+    // A2L FIX_AXIS_PAR values are already physical; OLS breakpoints are raw.
+    bool fixedValuesArePhysical = false;
 };
 
 struct MapInfo {

@@ -263,7 +263,7 @@ static void cborWriteCompuMethodFull(QCborStreamWriter &w, const CompuMethod &cm
 
 static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
 {
-    w.startMap(13);
+    w.startMap(14);
     w.append(QLatin1String("inputName"));    w.append(ax.inputName);
     w.append(QLatin1String("hasScaling"));   w.append(ax.hasScaling);
     w.append(QLatin1String("scaling"));      cborWriteCompuMethodFull(w, ax.scaling);
@@ -276,6 +276,7 @@ static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
     w.append(QLatin1String("ptsBigEndian")); w.append(ax.ptsBigEndian);
     w.append(QLatin1String("reverse"));      w.append(ax.reverse);
     w.append(QLatin1String("radix"));        w.append(ax.radix);
+    w.append(QLatin1String("fixedPhysical")); w.append(ax.fixedValuesArePhysical);
     w.append(QLatin1String("fixedValues"));
     w.startArray(static_cast<quint64>(ax.fixedValues.size()));
     for (double v : ax.fixedValues)
@@ -836,6 +837,7 @@ static AxisInfo decodeAxisInfo(const QCborMap &m)
     ax.ptsBigEndian = m[QLatin1String("ptsBigEndian")].toBool();
     ax.reverse      = m[QLatin1String("reverse")].toBool();
     ax.radix        = static_cast<int>(m[QLatin1String("radix")].toInteger(10));
+    ax.fixedValuesArePhysical = m[QLatin1String("fixedPhysical")].toBool();
 
     const QCborArray fv = m[QLatin1String("fixedValues")].toArray();
     for (const auto &v : fv)
