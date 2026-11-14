@@ -129,6 +129,7 @@ set(SOURCES
     src/maplistwidget.cpp
     src/mapeditorview.cpp
     src/mapvaluecodec.cpp
+    src/maplink.cpp
     src/project.cpp
     src/projectview.cpp
     src/newprojectdialog.cpp
@@ -303,6 +304,7 @@ set(HEADERS
     src/maplistwidget.h
     src/mapeditorview.h
     src/mapvaluecodec.h
+    src/maplink.h
     src/romdata.h
     src/project.h
     src/projectview.h
@@ -732,6 +734,7 @@ target_link_libraries(test_romdata_model PRIVATE Qt6::Core Qt6::Gui)
 
 add_executable(test_mapvaluecodec tests/test_mapvaluecodec.cpp
     src/mapvaluecodec.cpp
+    src/maplink.cpp
 )
 target_include_directories(test_mapvaluecodec PRIVATE src)
 target_link_libraries(test_mapvaluecodec PRIVATE Qt6::Core Qt6::Gui)

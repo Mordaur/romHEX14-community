@@ -11,6 +11,7 @@
 #include <QByteArray>
 
 #include "../src/mapvaluecodec.h"
+#include "../src/maplink.h"
 #include "../src/romdata.h"
 
 static int failures = 0, passes = 0;
@@ -177,6 +178,44 @@ static void testParsePhysicalText()
           "invalid binary rejected");
 }
 
+static void testMapLinks()
+{
+    qDebug() << "\n=== WinOLS map links ===";
+    QByteArray data(0x20, '\0');
+    data[0x10] = char(3);
+
+    MapInfo linked = makeMap(1, 1, 1);
+    linked.address = 0x10;
+    MapInfo host = makeMap(1, 1, 1);
+    host.address = 0x00;
+    const QVector<MapInfo> maps{linked, host};
+
+    host.mapLink = 0;                     // offset += linked cell (3)
+    MapLinkAdjustment adj = MapLink::resolve(host, 0, 0, 0, maps, data,
+                                             ByteOrder::BigEndian);
+    CHECK(adj.active && adj.factor == 1.0 && adj.offset == 3.0,
+          "linked map cell adds to offset");
+
+    host.mapLink = 100000000;             // factor *= linked cell (3)
+    adj = MapLink::resolve(host, 0, 0, 0, maps, data, ByteOrder::BigEndian);
+    CHECK(adj.active && adj.factor == 3.0, "linked map cell multiplies factor");
+
+    host.mapLink = 200000000;             // offset += X axis value
+    host.xAxis.fixedValues = {10.0, 20.0, 30.0};
+    adj = MapLink::resolve(host, 0, 1, 0, maps, data, ByteOrder::BigEndian);
+    CHECK(adj.active && adj.offset == 20.0, "column axis operand adds to offset");
+
+    host.mapLink = 200000003;             // factor *= Y axis value
+    host.yAxis.fixedValues = {2.0, 4.0};
+    adj = MapLink::resolve(host, 0, 1, 1, maps, data, ByteOrder::BigEndian);
+    CHECK(adj.active && adj.factor == 4.0, "row axis operand multiplies factor");
+
+    host.mapLink = -1;
+    adj = MapLink::resolve(host, 0, 0, 0, maps, data, ByteOrder::BigEndian);
+    CHECK(!adj.active && adj.factor == 1.0 && adj.offset == 0.0,
+          "unlinked map is neutral");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -186,6 +225,7 @@ int main(int argc, char **argv)
     testRomValueWidths();
     testIgnoreScaling();
     testParsePhysicalText();
+    testMapLinks();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }
