@@ -1425,15 +1425,33 @@ void MapEditorView::buildTable()
             for (int c = 0; c < cols; ++c) {
                 if (!isVisualCell(r, c)) continue;
                 const uint32_t off = visualCellOffset(r, c);
+                const MapLinkAdjustment adj = linkAdjustment(r, c);
+                const CodecResult current = MapValueCodec::decode(src, off, m_map, m_byteOrder);
                 const CodecResult original = MapValueCodec::decode(m_originalData, off, m_map, m_byteOrder);
-                const double op = adjustPhysical(original.rawValue, linkAdjustment(r, c));
+                const double cur = adjustPhysical(current.rawValue, adj);
+                const double op = adjustPhysical(original.rawValue, adj);
                 double d;
-                if (m_displayMode == DisplayMode::DeltaPct)
-                    d = (op != 0.0) ? (physV[r][c] - op) / std::fabs(op) * 100.0
-                                    : (physV[r][c] == op ? 0.0
-                                       : (physV[r][c] > op ? 100.0 : -100.0));
-                else
-                    d = physV[r][c] - op;
+                if (m_displayMode == DisplayMode::DeltaPct) {
+                    // Native pct(): signed baseline, edges at 0, clamp ±999.
+                    if (cur == op)          d = 0.0;
+                    else if (op == 0.0)     d = (cur > 0.0) ? 100.0 : -100.0;
+                    else                    d = (cur - op) / op * 100.0;
+                    d = qBound(-999.0, d, 999.0);
+                } else if (scaled
+                           && cm.type == CompuMethod::Type::RationalFunction
+                           && cm.rfE == 1.0) {
+                    // Native reciprocal delta: f/(p0+cur) - f/(p0+ref).
+                    const double pre = -cm.rfB;
+                    const double factor = cm.rfC - cm.rfB * cm.rfF;
+                    const double a = (current.rawValue + pre != 0.0)
+                        ? factor / (current.rawValue + pre) : 0.0;
+                    const double b = (original.rawValue + pre != 0.0)
+                        ? factor / (original.rawValue + pre) : 0.0;
+                    d = a - b;
+                } else {
+                    // Native delta is the integer raw-count difference.
+                    d = double(qint64(current.rawValue) - qint64(original.rawValue));
+                }
                 deltaV[r][c] = d;
                 maxAbsDelta = qMax(maxAbsDelta, std::fabs(d));
             }
@@ -1552,11 +1570,11 @@ void MapEditorView::buildTable()
                 // magnitude relative to the largest change in the map.
                 const double d = deltaV[r][c];
                 if (m_displayMode == DisplayMode::DeltaPct)
-                    display = QString("%1%2%").arg(d > 0 ? "+" : "").arg(d, 0, 'f', 1);
+                    display = QString("%1%").arg(d, 0, 'f', 1);
                 else if (scaled)
-                    display = (d > 0 ? "+" : d < 0 ? "-" : "") + cm.formatValue(std::fabs(d));
+                    display = cm.formatValue(d);
                 else
-                    display = (d > 0 ? "+" : "") + QString::number((qlonglong)std::llround(d));
+                    display = QString::number((qlonglong)std::llround(d));
                 fullVal = display;
 
                 const double inten = qBound(0.18, std::fabs(d) / maxAbsDelta, 1.0);
