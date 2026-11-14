@@ -186,6 +186,7 @@ int main(int argc, char **argv)
     int ok = 0, empty = 0, failed = 0;
     qint64 totalMaps = 0, totalMs = 0;
     qint64 unmapped = 0;   // parsed maps with address == 0 after import
+    qint64 markerSet = 0, linkedMaps = 0;
     QHash<uint32_t, int> schemaHist, schemaTotal, schemaUnmapped;
     QHash<int, int> versionHist;   // project versions inside one file
     int maxVersions = 0;
@@ -244,6 +245,13 @@ int main(int argc, char **argv)
                 }
             }
         }
+        // Linked-map / marker exposure is counted across all versions.
+        for (const auto &version : res.versions) {
+            for (const MapInfo &mi : version.maps) {
+                if (mi.markerPos != 0) ++markerSet;
+                if (mi.mapLink != -1) ++linkedMaps;
+            }
+        }
         if (count == 0) {
             ++empty;
             if (sampleEmpty.size() < 20) sampleEmpty << path;
@@ -265,9 +273,11 @@ int main(int argc, char **argv)
         "  failed       : %4\n"
         "  total maps   : %5\n"
         "  unmapped     : %6 (parsed maps with address 0)\n"
-        "  total time   : %7 ms")
+        "  marker set   : %7 (all versions)\n"
+        "  linked maps  : %8 (all versions)\n"
+        "  total time   : %9 ms")
         .arg(files.size()).arg(ok).arg(empty).arg(failed)
-        .arg(totalMaps).arg(unmapped).arg(totalMs);
+        .arg(totalMaps).arg(unmapped).arg(markerSet).arg(linkedMaps).arg(totalMs);
 
     if (!schemaHist.isEmpty()) {
         qInfo().noquote() << "  format schema (files | maps | unmapped):";
