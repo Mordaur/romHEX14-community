@@ -18,6 +18,9 @@
 #include "map3dwidget.h"
 #include "project.h"
 
+class QDragEnterEvent;
+class QDropEvent;
+
 // ProjectView — the MDI content widget for one project.
 // Contains: version bar, hex/waveform/3D view stack, bottom tab bar.
 // Map selection is handled externally by MainWindow's left panel.
@@ -68,6 +71,10 @@ signals:
     /// MainWindow clones the project, swaps currentData, opens new window.
     void cloneVersionRequested(Project *project, int versionIndex);
 
+    /// A ROM file was dropped onto this view: import it as a new version of
+    /// the project (Ctrl held = overwrite the active version, as in WinOLS).
+    void romFileDropped(const QString &path, bool overwrite);
+
 public slots:
     void switchView(int index); // 0=Hex  1=2D  2=3D
 
@@ -80,6 +87,8 @@ public slots:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
 private slots:
     void onVersionChanged(int index);

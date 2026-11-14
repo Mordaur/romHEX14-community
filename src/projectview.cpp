@@ -16,6 +16,10 @@
 #include <QShortcut>
 #include <QFileInfo>
 #include <QResizeEvent>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QUrl>
 #include <QAction>
 #include <QMetaObject>
 #include <QApplication>
@@ -34,6 +38,7 @@ MapInfo mapFor3dView(MapInfo map)
 ProjectView::ProjectView(QWidget *parent)
     : QWidget(parent)
 {
+    setAcceptDrops(true);
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
@@ -434,9 +439,17 @@ void ProjectView::rebuildVersionCombo()
     m_versionCombo->clear();
     for (int i = 0; i < m_project->versions.size(); ++i) {
         const auto &v = m_project->versions[i];
-        QString label = v.name;
+        QString label = v.folderPath.isEmpty()
+            ? v.name
+            : v.folderPath + QStringLiteral(" / ") + v.name;
         if (i == m_project->originalVersionIndex()) label += QStringLiteral("  ★");
         m_versionCombo->addItem(label, i);
+        QString tip;
+        if (!v.state.isEmpty()) tip += tr("State: %1\n").arg(v.state);
+        if (!v.description.isEmpty()) tip += v.description + QLatin1Char('\n');
+        tip += tr("%n map(s) differ from the original", "",
+                  m_project->changedMapsForVersion(i).size());
+        m_versionCombo->setItemData(i, tip, Qt::ToolTipRole);
     }
     m_versionCombo->setCurrentIndex(m_project->activeVersionIndex());
     m_versionCombo->blockSignals(false);
@@ -448,6 +461,40 @@ void ProjectView::onVersionChanged(int index)
     // WinOLS "Open version": switch the editable buffer, no destructive
     // restore and no confirmation dialog.
     m_project->setActiveVersion(index);
+}
+
+static bool isRomDropFile(const QString &path)
+{
+    const QString ext = QFileInfo(path).suffix().toLower();
+    static const QStringList nonRom = {
+        QStringLiteral("rx14proj"), QStringLiteral("a2l"), QStringLiteral("dam"),
+        QStringLiteral("damos"), QStringLiteral("kp"), QStringLiteral("xdf"),
+        QStringLiteral("json"), QStringLiteral("csv"),
+    };
+    return !ext.isEmpty() && !nonRom.contains(ext);
+}
+
+void ProjectView::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (!event->mimeData()->hasUrls()) return;
+    for (const QUrl &url : event->mimeData()->urls()) {
+        if (isRomDropFile(url.toLocalFile())) {
+            event->acceptProposedAction();
+            return;
+        }
+    }
+}
+
+void ProjectView::dropEvent(QDropEvent *event)
+{
+    for (const QUrl &url : event->mimeData()->urls()) {
+        const QString path = url.toLocalFile();
+        if (!isRomDropFile(path)) continue;
+        // WinOLS: drop = new version; Ctrl = overwrite the active version.
+        emit romFileDropped(path, (event->modifiers() & Qt::ControlModifier) != 0);
+        event->acceptProposedAction();
+        return;
+    }
 }
 
 void ProjectView::onAddVersion()

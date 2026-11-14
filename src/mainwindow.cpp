@@ -130,6 +130,9 @@
 #include <QPushButton>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QPlainTextEdit>
+#include <QDir>
 #include <QComboBox>
 #include <QPainter>
 #include <QFont>
@@ -3140,6 +3143,17 @@ void MainWindow::retranslateUi()
     m_menuProject->addSeparator();
     m_menuProject->addAction(m_actSave);
     m_menuProject->addAction(m_actSaveAs);
+    m_menuProject->addAction(tr("Save All"), this, [this]() {
+        int saved = 0, skipped = 0;
+        for (Project *p : m_projects) {
+            if (p->filePath.isEmpty()) { ++skipped; continue; }
+            if (p->modified && p->save()) ++saved;
+        }
+        statusBar()->showMessage(
+            tr("Saved %1 project(s)%2").arg(saved)
+                .arg(skipped ? tr(" — %1 without a file (use Save As)").arg(skipped)
+                             : QString()), 6000);
+    });
     m_menuProject->addSeparator();
     m_menuProject->addAction(m_actImportA2L);
     m_menuProject->addAction(m_actImportOLS);   // "Import OLS…"
@@ -3263,7 +3277,90 @@ void MainWindow::retranslateUi()
         const int b = names.indexOf(second);
         if (a >= 0 && b >= 0 && a != b) p->swapVersions(a, b);
     });
+    m_menuProject->addAction(tr("Version Properties…"), this, [this]() {
+        Project *p = activeProject();
+        if (!p) return;
+        const int idx = p->activeVersionIndex();
+        if (idx < 0 || idx >= p->versions.size()) return;
+        ProjectVersion &v = p->versions[idx];
+        QDialog dlg(this);
+        dlg.setWindowTitle(tr("Version Properties"));
+        auto *form = new QFormLayout(&dlg);
+        auto *nameEdit   = new QLineEdit(v.name, &dlg);
+        auto *folderEdit = new QLineEdit(v.folderPath, &dlg);
+        folderEdit->setPlaceholderText(tr("e.g. Stage 1/High torque"));
+        auto *stateEdit  = new QLineEdit(v.state, &dlg);
+        auto *descEdit   = new QPlainTextEdit(v.description, &dlg);
+        descEdit->setMaximumHeight(80);
+        auto *linksEdit  = new QPlainTextEdit(v.linkedFiles.join(QLatin1Char('\n')), &dlg);
+        linksEdit->setMaximumHeight(60);
+        linksEdit->setPlaceholderText(tr("One file path per line (reference only)"));
+        const QStringList changed = p->changedMapsForVersion(idx);
+        auto *changedLabel = new QLabel(tr("%n map(s) differ from the original", "",
+                                           changed.size()), &dlg);
+        if (!changed.isEmpty())
+            changedLabel->setToolTip(changed.mid(0, 30).join(QLatin1Char('\n')));
+        form->addRow(tr("Name"), nameEdit);
+        form->addRow(tr("Folder"), folderEdit);
+        form->addRow(tr("State"), stateEdit);
+        form->addRow(tr("Description"), descEdit);
+        form->addRow(tr("Linked files"), linksEdit);
+        form->addRow(tr("Changes"), changedLabel);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        form->addRow(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        if (dlg.exec() != QDialog::Accepted) return;
+        if (!nameEdit->text().trimmed().isEmpty())
+            v.name = nameEdit->text().trimmed();
+        v.folderPath  = folderEdit->text().trimmed();
+        v.state       = stateEdit->text().trimmed();
+        v.description = descEdit->toPlainText();
+        v.linkedFiles = linksEdit->toPlainText().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        p->modified = true;
+        emit p->versionsChanged();
+        refreshProjectTree();
+    });
     m_menuProject->addAction(m_actCompareRoms);
+    m_menuProject->addAction(tr("Import Directory…"), this, [this]() {
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, tr("Import ROM Directory"), QString(),
+            QFileDialog::ShowDirsOnly);
+        if (dir.isEmpty()) return;
+        static const QStringList romExts = {
+            QStringLiteral("bin"), QStringLiteral("hex"), QStringLiteral("rom"),
+            QStringLiteral("ori"), QStringLiteral("mpc"), QStringLiteral("s19"),
+            QStringLiteral("srec"),
+        };
+        const QFileInfoList files = QDir(dir).entryInfoList(QDir::Files);
+        int imported = 0;
+        const QString storeDir = ProjectRegistry::defaultProjectDir();
+        QDir().mkpath(storeDir);
+        for (const QFileInfo &fi : files) {
+            if (!romExts.contains(fi.suffix().toLower())) continue;
+            auto *project = new Project(this);
+            project->createdAt = QDateTime::currentDateTime();
+            project->createdBy = qEnvironmentVariable("USERNAME",
+                                     qEnvironmentVariable("USER", "Unknown"));
+            loadROMIntoProject(project, fi.absoluteFilePath());
+            project->name = fi.completeBaseName();
+            QString savePath = storeDir + "/" + fi.completeBaseName() + ".rx14proj";
+            int n = 1;
+            while (QFileInfo::exists(savePath))
+                savePath = storeDir + "/" + fi.completeBaseName()
+                         + "_" + QString::number(n++) + ".rx14proj";
+            if (!project->saveAs(savePath)) {
+                cancelMapScan(project);
+                delete project;
+                continue;
+            }
+            ProjectRegistry::instance().registerProject(savePath, project);
+            openProject(project);
+            ++imported;
+        }
+        statusBar()->showMessage(
+            tr("Imported %1 project(s) from %2").arg(imported).arg(dir), 8000);
+    });
     m_menuProject->addAction(m_actCompareHex);
     m_menuProject->addSeparator();
     m_menuProject->addAction(m_actImportMapPack);
@@ -3921,6 +4018,38 @@ ads::CDockWidget *MainWindow::openProject(Project *project)
             this, &MainWindow::onStatusMessage);
     connect(view, &ProjectView::cloneVersionRequested,
             this, &MainWindow::onCloneVersionRequested);
+    connect(view, &ProjectView::romFileDropped, this,
+            [this, view](const QString &path, bool overwrite) {
+        Project *p = view->project();
+        if (!p) return;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            QMessageBox::critical(this, tr("Import ROM"), tr("Cannot open file:\n%1").arg(path));
+            return;
+        }
+        const QByteArray bytes = f.readAll();
+        f.close();
+        if (bytes.isEmpty()) return;
+        if (overwrite) {
+            if (QMessageBox::question(this, tr("Overwrite Version"),
+                    tr("Replace the active version's ROM with %1?")
+                        .arg(QFileInfo(path).fileName()),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                return;
+            p->currentData = bytes;
+            p->clearRomUndo();
+            p->commitActiveVersion();
+            p->modified = true;
+            emit p->romPatched(0, bytes.size());
+            emit p->dataChanged();
+        } else {
+            p->addVersionFromData(QFileInfo(path).completeBaseName(), bytes);
+        }
+        refreshProjectTree();
+        statusBar()->showMessage(
+            tr(overwrite ? "Version overwritten from %1" : "Version imported from %1")
+                .arg(QFileInfo(path).fileName()), 4000);
+    });
     QPointer<ads::CDockWidget> safeDock(dock);
     QPointer<Project> safeProject(project);
     connect(project, &Project::romPatched, this,
@@ -6686,12 +6815,48 @@ void MainWindow::refreshProjectTreeNow()
             versItem->setFlags(versItem->flags() & ~Qt::ItemIsSelectable);
             for (int vi = 0; vi < project->versions.size(); ++vi) {
                 const auto &v = project->versions[vi];
-                auto *vItem = new QTreeWidgetItem(versItem);
+                QTreeWidgetItem *parentItem = versItem;
+                if (!v.folderPath.isEmpty()) {
+                    QString acc;
+                    const QStringList parts =
+                        v.folderPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+                    for (const QString &part : parts) {
+                        acc += acc.isEmpty() ? part : QStringLiteral("/") + part;
+                        QTreeWidgetItem *node = nullptr;
+                        for (int ci = 0; ci < parentItem->childCount(); ++ci) {
+                            QTreeWidgetItem *cand = parentItem->child(ci);
+                            if (cand->data(0, Qt::UserRole + 5).toString() == acc) {
+                                node = cand;
+                                break;
+                            }
+                        }
+                        if (!node) {
+                            node = new QTreeWidgetItem(parentItem);
+                            node->setText(0, part);
+                            node->setFont(0, leafFont);
+                            node->setForeground(0, QColor("" + AppConfig::instance().colors.uiTextDim.name() + ""));
+                            node->setIcon(0, makeIcon("\u25B8", QColor("#6e7681"), 9));
+                            node->setFlags(node->flags() & ~Qt::ItemIsSelectable);
+                            node->setData(0, Qt::UserRole + 5, acc);
+                            node->setExpanded(expandedGroups.contains("ver:" + acc));
+                        }
+                        parentItem = node;
+                    }
+                }
+                auto *vItem = new QTreeWidgetItem(parentItem);
                 QString marker;
                 if (vi == project->activeVersionIndex())  marker += QStringLiteral("● ");
                 if (vi == project->originalVersionIndex()) marker += QStringLiteral("★ ");
                 vItem->setText(0, marker + v.name + "  "
                     + v.created.toString("dd/MM/yy HH:mm"));
+                const QStringList changed = project->changedMapsForVersion(vi);
+                QString tip;
+                if (!v.state.isEmpty()) tip += tr("State: %1\n").arg(v.state);
+                if (!v.description.isEmpty()) tip += v.description + QLatin1Char('\n');
+                tip += tr("%n map(s) differ from the original", "", changed.size());
+                if (!changed.isEmpty())
+                    tip += QStringLiteral("\n") + changed.mid(0, 20).join(QLatin1Char('\n'));
+                vItem->setToolTip(0, tip);
                 vItem->setFont(0, leafFont);
                 vItem->setForeground(0, QColor("" + AppConfig::instance().colors.uiTextDim.name() + ""));
                 vItem->setIcon(0, makeIcon("\u25F7", QColor("#6e7681"), 9));
