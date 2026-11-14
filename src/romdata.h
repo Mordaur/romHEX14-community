@@ -153,6 +153,9 @@ struct MapInfo {
     MapDimensions dimensions;
     int dataSize = 2;      // 1, 2, or 4 bytes per element (derived from cellDataType for OLS format)
     bool dataSigned = false; // true for SBYTE/SWORD/SLONG datatypes (or OLS cell flag at +261)
+    int skipBytes = 0;       // WinOLS map +0xA8: bytes skipped between cells
+    int lineSkipBytes = 0;   // WinOLS map +0xAC: extra bytes skipped between rows
+    int bitsPerRow = 1;      // WinOLS map +0x17C: packed bits per group (DataOrg 8/9)
 
     // WinOLS map view flags / display radix (persisted).  Verified offsets in
     // ols.64Bit.unpacked.exe: bDelta +0x106, bProzent +0x107, bOriginalWerte

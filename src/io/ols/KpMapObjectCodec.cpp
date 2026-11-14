@@ -801,10 +801,14 @@ QVector<MapInfo> parseMapObjects(
         // bOriginal is the first byte of the gate-58 blob (map +0x109, doc 12).
         const bool bOriginal = schemaVersion >= 58 && cursor < sz
             && payload.at(int(cursor)) != 0;
-        // Post-axis tail, gated individually (native source order):
-        //   58 Bool(+0x109)=1, 68 Bool(+0x184)=1, 90 UInt32(+0x188)=4,
-        //   9 Int32(+0x17c,+0x180)=8, 49 (+0x4c/+0x120/+0x121/+0x128/+0x130)=22,
-        //   51..55 = 44. Below each gate the field is absent (native default).
+        // +0x17C (gate 9) = bits per packed group for DataOrg 8/9 bit maps;
+        // observed value 1.  It follows the gate-58/68/90 fields.
+        qsizetype bitsPerRowAt = cursor;
+        if (schemaVersion >= 58) bitsPerRowAt += 1;
+        if (schemaVersion >= 68) bitsPerRowAt += 1;
+        if (schemaVersion >= 90) bitsPerRowAt += 4;
+        const int bitsPerRow = (schemaVersion >= 9 && bitsPerRowAt + 4 <= sz)
+            ? qMax(1, peekI32(payload, bitsPerRowAt)) : 1;
         const qsizetype postAxisBytes =
               (schemaVersion >= 58 ? 1 : 0)
             + (schemaVersion >= 68 ? 1 : 0)
@@ -813,17 +817,31 @@ QVector<MapInfo> parseMapObjects(
             + (schemaVersion >= 49 ? 22 : 0)
             + (schemaVersion >= 51 ? 44 : 0);
         if (!skip(postAxisBytes,
-                  QStringLiteral("post-axis v9-v90/v49/v51-v55"))
-            // These calls occur in native source order rather than numeric
-            // gate order.  Keeping the individual gates avoids shifting all
-            // later records in schema 315/330/356/372 streams.
-            || (schemaVersion >= 315 && !skip(4, QStringLiteral("post-axis v315")))
-            || (schemaVersion >= 383 && !skip(20, QStringLiteral("post-axis v383")))
-            || (schemaVersion >= 329 && !skip(4, QStringLiteral("post-axis v329")))
-            || (schemaVersion >= 346 && !skip(8, QStringLiteral("post-axis v346")))
-            || (schemaVersion >= 395 && !skip(4, QStringLiteral("post-axis v395")))
-            || (schemaVersion >= 476
-                && !skip(4, QStringLiteral("post-axis v476 integer"))))
+                  QStringLiteral("post-axis v9-v90/v49/v51-v55")))
+            return maps;
+        // These calls occur in native source order rather than numeric gate
+        // order.  Keeping the individual gates avoids shifting all later
+        // records in schema 315/330/356/372 streams.
+        if (schemaVersion >= 315 && !skip(4, QStringLiteral("post-axis v315")))
+            return maps;
+        if (schemaVersion >= 383 && !skip(20, QStringLiteral("post-axis v383")))
+            return maps;
+        int skipBytes = 0;
+        if (schemaVersion >= 329) {
+            skipBytes = peekI32(payload, cursor);      // +0xA8 SkipBytes
+            if (!skip(4, QStringLiteral("post-axis v329")))
+                return maps;
+        }
+        if (schemaVersion >= 346 && !skip(8, QStringLiteral("post-axis v346")))
+            return maps;
+        int lineSkipBytes = 0;
+        if (schemaVersion >= 395) {
+            lineSkipBytes = peekI32(payload, cursor);  // +0xAC LineSkipBytes
+            if (!skip(4, QStringLiteral("post-axis v395")))
+                return maps;
+        }
+        if (schemaVersion >= 476
+            && !skip(4, QStringLiteral("post-axis v476 integer")))
             return maps;
         uint32_t wordVectorCount = 0;
         uint32_t stringVectorCount = 0;
@@ -869,6 +887,9 @@ QVector<MapInfo> parseMapObjects(
         map.id = technicalId.text;
         map.markerPos = int(markerByte);   // WinOLS +0x1A0 `marker` byte
         map.mapLink = mapLink;             // WinOLS +0x90 linked-map selector
+        map.skipBytes = qMax(0, skipBytes);
+        map.lineSkipBytes = qMax(0, lineSkipBytes);
+        map.bitsPerRow = qMax(1, bitsPerRow);
         map.description = !ignoredFirst.text.isEmpty() ? ignoredFirst.text
                           : ((propertyName.text != displayName.text) ? propertyName.text : QString());
         map.type = typeFromKpKind(kind, dx, dy);
@@ -1207,6 +1228,7 @@ QVector<MapInfo> parseMapObjects292(
             warn(index, QStringLiteral("truncated post-axis fields")); return maps;
         }
         const bool bOriginal = payload.at(int(cursor)) != 0; // +0x109 (doc 12)
+        const int bitsPerRow292 = qMax(1, peekI32(payload, cursor + 6)); // +0x17C
         cursor += 14 + 22 + 44; // gates 9..55; gate 315 is absent
         const qsizetype recordEnd = cursor;
 
@@ -1225,6 +1247,7 @@ QVector<MapInfo> parseMapObjects292(
         map.id = technicalId.text;
         map.markerPos = int(markerByte292);  // WinOLS +0x1A0 `marker` byte
         map.mapLink = mapLink292;            // WinOLS +0x90 linked-map selector
+        map.bitsPerRow = bitsPerRow292;      // WinOLS +0x17C
         map.description = !ignored.text.isEmpty() ? ignored.text
                           : ((propertyName.text != displayName.text) ? propertyName.text : QString());
         map.type = typeFromKpKind(kind, dx, dy);

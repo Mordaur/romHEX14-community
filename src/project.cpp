@@ -286,7 +286,7 @@ static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
 
 static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
 {
-    w.startMap(28);
+    w.startMap(31);
     w.append(QLatin1String("name"));        w.append(m.name);
     w.append(QLatin1String("id"));          w.append(m.id);
     w.append(QLatin1String("desc"));        w.append(m.description);
@@ -315,6 +315,9 @@ static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
     w.append(QLatin1String("folder"));      w.append(m.folderPath);
     w.append(QLatin1String("marker"));      w.append(m.markerPos);
     w.append(QLatin1String("mapLink"));     w.append(m.mapLink);
+    w.append(QLatin1String("skipBytes"));   w.append(m.skipBytes);
+    w.append(QLatin1String("lineSkip"));    w.append(m.lineSkipBytes);
+    w.append(QLatin1String("bitsPerRow"));  w.append(m.bitsPerRow);
     w.endMap();
 }
 
@@ -888,6 +891,9 @@ static MapInfo decodeMapInfo(const QCborMap &m)
     mi.folderPath     = m[QLatin1String("folder")].toString();
     mi.markerPos      = static_cast<int>(m[QLatin1String("marker")].toInteger(0));
     mi.mapLink        = static_cast<int>(m[QLatin1String("mapLink")].toInteger(-1));
+    mi.skipBytes      = static_cast<int>(m[QLatin1String("skipBytes")].toInteger(0));
+    mi.lineSkipBytes  = static_cast<int>(m[QLatin1String("lineSkip")].toInteger(0));
+    mi.bitsPerRow     = static_cast<int>(m[QLatin1String("bitsPerRow")].toInteger(1));
     return mi;
 }
 
