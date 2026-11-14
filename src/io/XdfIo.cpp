@@ -11,6 +11,7 @@
 #include <QStringDecoder>
 #include <QHash>
 #include <QMap>
+#include <QRegularExpression>
 #include <cmath>
 
 namespace xdf {
@@ -120,6 +121,31 @@ bool parseLinearEquation(const QString &equationIn, double *a, double *b)
     return true;
 }
 
+// TunerPro equations commonly express NTC/temperature curves as A/X + B.
+// That form maps exactly onto CompuMethod::RationalFunction: phys = A/raw + B.
+static bool parseReciprocalEquation(const QString &equationIn, double *a, double *b)
+{
+    QString eq = equationIn;
+    eq.remove(QChar(' ')).remove(QChar('\t'));
+    eq.replace(QChar('x'), QChar('X'));
+    static const QRegularExpression re(
+        QStringLiteral("^([0-9.eE+\\-]+)/X(?:([+\\-])([0-9.eE+\\-]+))?$"));
+    const auto m = re.match(eq);
+    if (!m.hasMatch()) return false;
+    bool ok = false;
+    const double A = m.captured(1).toDouble(&ok);
+    if (!ok) return false;
+    double B = 0.0;
+    if (!m.captured(3).isEmpty()) {
+        B = m.captured(3).toDouble(&ok);
+        if (!ok) return false;
+        if (m.captured(2) == QStringLiteral("-")) B = -B;
+    }
+    *a = A;
+    *b = B;
+    return true;
+}
+
 QString buildLinearEquation(double a, double b)
 {
     // Trim trailing zeros for readability without losing precision.
@@ -146,6 +172,8 @@ struct Embedded {
     int      cols       = 0;
     bool     hasTypeFlags = false;
     uint32_t typeFlags  = 0;   // mmedtypeflags
+    int      majorStrideBits = 0;
+    int      minorStrideBits = 0;
 };
 
 // mmedtypeflags bits (TunerPro XDF 1.x):
@@ -183,6 +211,10 @@ Embedded readEmbedded(const QXmlStreamAttributes &at)
         e.hasTypeFlags = true;
         e.typeFlags = uint32_t(num(QStringLiteral("mmedtypeflags")));
     }
+    if (at.hasAttribute(QStringLiteral("mmedmajorstridebits")))
+        e.majorStrideBits = int(num(QStringLiteral("mmedmajorstridebits")));
+    if (at.hasAttribute(QStringLiteral("mmedminorstridebits")))
+        e.minorStrideBits = int(num(QStringLiteral("mmedminorstridebits")));
     return e;
 }
 
@@ -253,7 +285,7 @@ ImportResult importFromXml(const QByteArray &xml)
         if (tok != QXmlStreamReader::StartElement) continue;
         const QStringView name = r.name();
 
-        if (name == QLatin1String("BASEOFFSET")) {
+        if (name == QLatin1String("BASEOFFSET") || name == QLatin1String("baseoffset")) {
             const auto at = r.attributes();
             res.baseOffset = uint32_t(parseNum(at.value(QStringLiteral("offset")).toString()));
             baseSubtract = at.value(QStringLiteral("subtract")).toString() == QLatin1String("1");
@@ -269,10 +301,13 @@ ImportResult importFromXml(const QByteArray &xml)
             const auto at = r.attributes();
             const int idx = int(parseNum(at.value(QStringLiteral("index")).toString()));
             categories.insert(idx, at.value(QStringLiteral("name")).toString());
-        } else if (name == QLatin1String("XDFCONSTANT") || name == QLatin1String("XDFTABLE")) {
+        } else if (name == QLatin1String("XDFCONSTANT") || name == QLatin1String("XDFTABLE")
+                   || name == QLatin1String("XDFFLAG")) {
             const bool isTable = name == QLatin1String("XDFTABLE");
+            const bool isFlag  = name == QLatin1String("XDFFLAG");
             const QString endTag = isTable ? QStringLiteral("XDFTABLE")
-                                           : QStringLiteral("XDFCONSTANT");
+                                  : isFlag  ? QStringLiteral("XDFFLAG")
+                                            : QStringLiteral("XDFCONSTANT");
             MapInfo m;
             m.linkConfidence = 100;
             m.columnMajor    = false;
@@ -281,15 +316,20 @@ ImportResult importFromXml(const QByteArray &xml)
             Embedded zData;                // constant body or table z-axis
             bool haveZ = false;
             QString zUnits;
-            double  zEqA = 1.0, zEqB = 0.0; bool zEqLinear = false;
+            double  zEqA = 1.0, zEqB = 0.0; bool zEqLinear = false; bool zEqRecip = false;
             int xIndexCount = 0, yIndexCount = 0;
+            int zPrec = -1, zOutput = -1;
+            int xPrec = -1, yPrec = -1;
+            int xOutput = -1, yOutput = -1;
+            long long flagMask = -1;
+            int categoryCount = 0;
 
             QString curAxis;               // "x" / "y" / "z" while inside XDFAXIS
             Embedded axisData;
             bool axisHasEmbedded = false;
             int  axisIndexCount = 0;
             QString pendingUnits;
-            double  eqA = 1.0, eqB = 0.0; bool eqLinear = false;
+            double  eqA = 1.0, eqB = 0.0; bool eqLinear = false; bool eqRecip = false;
             QMap<int, double> axisLabels;  // LABEL index -> value (fixed axes)
 
             auto resolveType = [&](const Embedded &e, bool *isSigned, bool *bigEndian, bool *isFloat) {
@@ -307,7 +347,8 @@ ImportResult importFromXml(const QByteArray &xml)
                 if (curAxis == QLatin1String("z")) {
                     zData = axisData; haveZ = axisHasEmbedded;
                     zUnits = pendingUnits;
-                    zEqLinear = eqLinear; zEqA = eqA; zEqB = eqB;
+                    zEqLinear = eqLinear; zEqRecip = eqRecip;
+                    zEqA = eqA; zEqB = eqB;
                 } else {
                     const bool isX = curAxis == QLatin1String("x");
                     AxisInfo &ax = isX ? m.xAxis : m.yAxis;
@@ -336,7 +377,20 @@ ImportResult importFromXml(const QByteArray &xml)
                         ax.hasScaling   = true;
                         ax.scaling.type = CompuMethod::Type::Linear;
                         ax.scaling.linA = eqA; ax.scaling.linB = eqB;
+                    } else if (eqRecip) {
+                        // phys = A/raw + B
+                        ax.hasScaling   = true;
+                        ax.scaling.type = CompuMethod::Type::RationalFunction;
+                        ax.scaling.rfA = 0; ax.scaling.rfD = 0;
+                        ax.scaling.rfB = 0; ax.scaling.rfC = eqA;
+                        ax.scaling.rfE = 1; ax.scaling.rfF = -eqB;
                     }
+                    const int axisPrec = isX ? xPrec : yPrec;
+                    const int axisOut  = isX ? xOutput : yOutput;
+                    if (axisPrec >= 0)
+                        ax.scaling.format = QStringLiteral("%.%1f")
+                                                .arg(qBound(0, axisPrec, 9));
+                    if (axisOut == 3) ax.radix = 16;
                     // XDF has no axis quantity name; keep the unit in scaling.unit and
                     // use the axis id (X/Y) as the display name (avoids "rpm  [rpm]").
                     if (!pendingUnits.isEmpty() && pendingUnits != QLatin1String("-")) {
@@ -347,7 +401,7 @@ ImportResult importFromXml(const QByteArray &xml)
                 }
                 curAxis.clear(); axisHasEmbedded = false; pendingUnits.clear();
                 axisIndexCount = 0; axisLabels.clear();
-                eqLinear = false; eqA = 1.0; eqB = 0.0;
+                eqLinear = false; eqRecip = false; eqA = 1.0; eqB = 0.0;
             };
 
             // Walk this object's subtree.
@@ -369,7 +423,27 @@ ImportResult importFromXml(const QByteArray &xml)
                 } else if (n2 == QLatin1String("CATEGORYMEM")) {
                     // category attr is 1-based (0 = none); header index is 0-based.
                     const int c = int(parseNum(r.attributes().value(QStringLiteral("category")).toString()));
+                    ++categoryCount;
                     if (c > 0 && categoryIdx < 0) categoryIdx = c - 1;
+                } else if (n2 == QLatin1String("decimalpl")) {
+                    const int p = r.readElementText().trimmed().toInt();
+                    if (curAxis == QLatin1String("x")) xPrec = p;
+                    else if (curAxis == QLatin1String("y")) yPrec = p;
+                    else zPrec = p;
+                } else if (n2 == QLatin1String("outputtype")) {
+                    const int ot = r.readElementText().trimmed().toInt();
+                    if (curAxis == QLatin1String("x")) xOutput = ot;
+                    else if (curAxis == QLatin1String("y")) yOutput = ot;
+                    else zOutput = ot;
+                } else if (n2 == QLatin1String("mask") && isFlag) {
+                    flagMask = parseNum(r.readElementText().trimmed());
+                } else if (n2 == QLatin1String("embedinfo")) {
+                    if (r.attributes().value(QStringLiteral("type")).toString()
+                        == QLatin1String("3")) {
+                        res.warnings.append(QStringLiteral(
+                            "'%1': linked axis/value (embedinfo type 3) not resolved")
+                                                .arg(m.name));
+                    }
                 } else if (n2 == QLatin1String("XDFAXIS")) {
                     curAxis = r.attributes().value(QStringLiteral("id")).toString().toLower();
                 } else if (n2 == QLatin1String("EMBEDDEDDATA")) {
@@ -390,8 +464,11 @@ ImportResult importFromXml(const QByteArray &xml)
                 } else if (n2 == QLatin1String("MATH")) {
                     const QString eq = r.attributes().value(QStringLiteral("equation")).toString();
                     double a, b;
-                    if (parseLinearEquation(eq, &a, &b)) { eqLinear = true; eqA = a; eqB = b; }
-                    else if (!isTable || !curAxis.isEmpty()) {
+                    if (parseLinearEquation(eq, &a, &b)) {
+                        eqLinear = true; eqRecip = false; eqA = a; eqB = b;
+                    } else if (parseReciprocalEquation(eq, &a, &b)) {
+                        eqRecip = true; eqLinear = false; eqA = a; eqB = b;
+                    } else if (!isTable || !curAxis.isEmpty()) {
                         res.warnings.append(QStringLiteral("'%1': non-linear equation '%2' ignored")
                                                 .arg(m.name, eq));
                     }
@@ -399,7 +476,7 @@ ImportResult importFromXml(const QByteArray &xml)
             }
             if (!isTable) {                // constant: units/MATH sit at object level
                 zUnits = pendingUnits;
-                zEqLinear = eqLinear; zEqA = eqA; zEqB = eqB;
+                zEqLinear = eqLinear; zEqRecip = eqRecip; zEqA = eqA; zEqB = eqB;
             }
 
             if (!haveZ || !zData.hasAddress) {
@@ -409,6 +486,15 @@ ImportResult importFromXml(const QByteArray &xml)
 
             bool zSigned = false, zBigEndian = true, zFloat = false;
             resolveType(zData, &zSigned, &zBigEndian, &zFloat);
+            if (zData.hasTypeFlags && (zData.typeFlags & 0x04))
+                m.columnMajor = true;   // 0x04 = column-major (S/M consensus)
+            if (zData.sizeBits > 32)
+                res.warnings.append(QStringLiteral("'%1': %2-bit cells not supported (clamped to 32)")
+                                        .arg(m.name).arg(zData.sizeBits));
+            if (zData.majorStrideBits != 0 || zData.minorStrideBits != 0)
+                res.warnings.append(QStringLiteral("'%1': custom stride %2/%3 bits not applied")
+                                        .arg(m.name).arg(zData.majorStrideBits)
+                                        .arg(zData.minorStrideBits));
 
             m.rawAddress    = zData.address;
             m.address       = toFileOffset(zData.address);
@@ -425,9 +511,23 @@ ImportResult importFromXml(const QByteArray &xml)
                 m.hasScaling   = true;
                 m.scaling.type = CompuMethod::Type::Linear;
                 m.scaling.linA = zEqA; m.scaling.linB = zEqB;
+            } else if (zEqRecip) {
+                // phys = A/raw + B
+                m.hasScaling   = true;
+                m.scaling.type = CompuMethod::Type::RationalFunction;
+                m.scaling.rfA = 0; m.scaling.rfD = 0;
+                m.scaling.rfB = 0; m.scaling.rfC = zEqA;
+                m.scaling.rfE = 1; m.scaling.rfF = -zEqB;
             }
             if (!zUnits.isEmpty() && zUnits != QLatin1String("-"))
                 m.scaling.unit = zUnits;
+            if (zOutput == 3) m.displayRadix = 16;
+            if (zOutput == 2) m.scaling.format = QStringLiteral("%.0f");
+            else if (zPrec >= 0)
+                m.scaling.format = QStringLiteral("%.%1f").arg(qBound(0, zPrec, 9));
+            if (zOutput == 4)
+                res.warnings.append(QStringLiteral("'%1': string output type not supported")
+                                        .arg(m.name));
             if (!isTable) {
                 m.type = QStringLiteral("VALUE");
             } else {
@@ -435,6 +535,32 @@ ImportResult importFromXml(const QByteArray &xml)
                        : (cols > 1 || rows > 1) ? QStringLiteral("CURVE")
                                                 : QStringLiteral("VALUE");
             }
+            if (isFlag) {
+                // XDFFLAG: one bit inside a byte. Single-bit masks map exactly
+                // onto RX14's 1x1 eBitLoHi cell (bit 0 = LSB); the mask becomes
+                // the factor bit selector.
+                m.type = QStringLiteral("VALUE");
+                m.dimensions = {1, 1};
+                m.length = m.dataSize;
+                if (flagMask > 0 && (flagMask & (flagMask - 1)) == 0 && flagMask <= 0x80) {
+                    m.cellDataType = 9;
+                    m.dataSize = 1;
+                    m.cellBigEndian = false;
+                    m.hasScaling = true;
+                    m.scaling.type = CompuMethod::Type::Linear;
+                    m.scaling.linA = double(flagMask);
+                    m.scaling.linB = 0;
+                    m.scaling.format = QStringLiteral("%.0f");
+                } else if (flagMask > 0) {
+                    m.setSideProp(QStringLiteral("xdfMask"), int(flagMask));
+                    res.warnings.append(QStringLiteral(
+                        "'%1': multi-bit mask 0x%2 imported as raw value")
+                                            .arg(m.name).arg(flagMask, 0, 16));
+                }
+            }
+            if (categoryCount > 1)
+                res.warnings.append(QStringLiteral("'%1': extra CATEGORYMEM entries ignored")
+                                        .arg(m.name));
             if (categoryIdx >= 0 && categories.contains(categoryIdx))
                 m.folderPath = categories.value(categoryIdx);
 
@@ -473,7 +599,13 @@ QByteArray exportToXml(const QVector<MapInfo> &maps, const ExportOptions &opt)
     w.writeAttribute(QStringLiteral("version"), QStringLiteral("1.60"));
 
     w.writeStartElement(QStringLiteral("XDFHEADER"));
+    w.writeTextElement(QStringLiteral("flags"), QStringLiteral("0x1"));
+    w.writeTextElement(QStringLiteral("deftitle"),
+                       opt.description.isEmpty() ? QStringLiteral("romHEX14 export")
+                                                 : opt.description);
     w.writeTextElement(QStringLiteral("description"), opt.description);
+    w.writeTextElement(QStringLiteral("author"), QStringLiteral("romHEX14"));
+    w.writeTextElement(QStringLiteral("fileversion"), QStringLiteral("1.0"));
     w.writeStartElement(QStringLiteral("BASEOFFSET"));
     w.writeAttribute(QStringLiteral("offset"), QString::number(opt.baseOffset));
     w.writeAttribute(QStringLiteral("subtract"), QStringLiteral("0"));
@@ -513,10 +645,19 @@ QByteArray exportToXml(const QVector<MapInfo> &maps, const ExportOptions &opt)
         w.writeEndElement();
         w.writeEndElement();
     };
+    auto precisionOf = [](const CompuMethod &cm) -> int {
+        if (cm.format.isEmpty()) return -1;
+        const int dot = cm.format.indexOf(QLatin1Char('.'));
+        if (dot < 0) return -1;
+        int end = dot + 1;
+        while (end < cm.format.size() && cm.format[end].isDigit()) ++end;
+        return cm.format.mid(dot + 1, end - dot - 1).toInt();
+    };
     auto writeEmbedded = [&](uint32_t addr, bool hasAddr, int dataSize, int rows, int cols,
-                             bool isSigned, bool bigEndian) {
+                             bool isSigned, bool bigEndian, bool columnMajor = false) {
         w.writeStartElement(QStringLiteral("EMBEDDEDDATA"));
-        const uint32_t flags = (isSigned ? kTypeSigned : 0u) | (bigEndian ? 0u : kTypeLsbFirst);
+        const uint32_t flags = (isSigned ? kTypeSigned : 0u) | (bigEndian ? 0u : kTypeLsbFirst)
+                             | (columnMajor ? 0x04u : 0u);
         w.writeAttribute(QStringLiteral("mmedtypeflags"), QStringLiteral("0x%1").arg(flags, 2, 16, QChar('0')));
         if (hasAddr)
             w.writeAttribute(QStringLiteral("mmedaddress"),
@@ -524,7 +665,17 @@ QByteArray exportToXml(const QVector<MapInfo> &maps, const ExportOptions &opt)
         w.writeAttribute(QStringLiteral("mmedelementsizebits"), QString::number(dataSize * 8));
         if (rows > 1) w.writeAttribute(QStringLiteral("mmedrowcount"), QString::number(rows));
         w.writeAttribute(QStringLiteral("mmedcolcount"), QString::number(cols));
+        w.writeAttribute(QStringLiteral("mmedmajorstridebits"), QStringLiteral("0"));
+        w.writeAttribute(QStringLiteral("mmedminorstridebits"), QStringLiteral("0"));
         w.writeEndElement();
+    };
+    auto writeOutputType = [&](const CompuMethod &cm, bool hasScaling, int radix) {
+        const int prec = precisionOf(cm);
+        if (prec >= 0) w.writeTextElement(QStringLiteral("decimalpl"), QString::number(prec));
+        int output = 1;                       // 1 = Float, 2 = Integer, 3 = Hex
+        if (radix == 16) output = 3;
+        else if (hasScaling && prec == 0) output = 2;
+        w.writeTextElement(QStringLiteral("outputtype"), QString::number(output));
     };
 
     int uid = 1;
@@ -540,8 +691,16 @@ QByteArray exportToXml(const QVector<MapInfo> &maps, const ExportOptions &opt)
         };
         const uint32_t addr = rel(m.address);
 
+        const bool bitScalar = (m.cellDataType == 9)
+            && m.dimensions.x == 1 && m.dimensions.y == 1
+            && m.hasScaling && m.scaling.type == CompuMethod::Type::Linear;
+        const int bitMask = bitScalar ? int(m.scaling.linA) : 0;
+        const bool isFlag = bitScalar && bitMask >= 1 && bitMask <= 0x80
+            && (bitMask & (bitMask - 1)) == 0;
+
         if (scalar) {
-            w.writeStartElement(QStringLiteral("XDFCONSTANT"));
+            w.writeStartElement(isFlag ? QStringLiteral("XDFFLAG")
+                                       : QStringLiteral("XDFCONSTANT"));
             w.writeAttribute(QStringLiteral("uniqueid"), QStringLiteral("0x%1").arg(uid++, 0, 16));
             w.writeTextElement(QStringLiteral("title"), m.name);
             if (!m.folderPath.isEmpty()) {
@@ -551,11 +710,18 @@ QByteArray exportToXml(const QVector<MapInfo> &maps, const ExportOptions &opt)
                                  QString::number(catIndex.value(m.folderPath) + 1));
                 w.writeEndElement();
             }
-            writeEmbedded(addr, true, m.dataSize, 1, 1, m.dataSigned,
-                          m.cellDataType ? m.cellBigEndian : opt.bigEndian);
+            writeEmbedded(addr, true, isFlag ? 1 : m.dataSize, 1, 1, m.dataSigned,
+                          m.cellDataType ? m.cellBigEndian : opt.bigEndian,
+                          m.columnMajor);
+            if (isFlag)
+                w.writeTextElement(QStringLiteral("mask"),
+                                   QStringLiteral("0x%1").arg(bitMask, 2, 16, QChar('0')));
             if (!m.scaling.unit.isEmpty())
                 w.writeTextElement(QStringLiteral("units"), m.scaling.unit);
-            writeMath(m.scaling, m.hasScaling);
+            if (!isFlag) {
+                writeMath(m.scaling, m.hasScaling);
+                writeOutputType(m.scaling, m.hasScaling, m.displayRadix);
+            }
             w.writeEndElement();
             continue;
         }
@@ -575,7 +741,8 @@ QByteArray exportToXml(const QVector<MapInfo> &maps, const ExportOptions &opt)
             w.writeAttribute(QStringLiteral("id"), id);
             writeEmbedded(rel(ax.ptsAddress), ax.hasPtsAddress,
                           ax.ptsDataSize > 0 ? ax.ptsDataSize : 2, 1, count,
-                          ax.ptsSigned, ax.ptsDataType ? ax.ptsBigEndian : opt.bigEndian);
+                          ax.ptsSigned, ax.ptsDataType ? ax.ptsBigEndian : opt.bigEndian,
+                          false);
             w.writeTextElement(QStringLiteral("indexcount"), QString::number(count));
             for (int i = 0; i < ax.fixedValues.size() && i < count; i++) {
                 w.writeStartElement(QStringLiteral("LABEL"));
@@ -586,6 +753,7 @@ QByteArray exportToXml(const QVector<MapInfo> &maps, const ExportOptions &opt)
             if (ax.hasScaling && !ax.scaling.unit.isEmpty())
                 w.writeTextElement(QStringLiteral("units"), ax.scaling.unit);
             writeMath(ax.scaling, ax.hasScaling);
+            writeOutputType(ax.scaling, ax.hasScaling, ax.radix);
             w.writeEndElement();
         };
         writeTableAxis(QStringLiteral("x"), m.xAxis, cols);
@@ -594,10 +762,12 @@ QByteArray exportToXml(const QVector<MapInfo> &maps, const ExportOptions &opt)
         w.writeStartElement(QStringLiteral("XDFAXIS"));
         w.writeAttribute(QStringLiteral("id"), QStringLiteral("z"));
         writeEmbedded(addr, true, m.dataSize, rows, cols, m.dataSigned,
-                      m.cellDataType ? m.cellBigEndian : opt.bigEndian);
+                      m.cellDataType ? m.cellBigEndian : opt.bigEndian,
+                      m.columnMajor);
         if (!m.scaling.unit.isEmpty())
             w.writeTextElement(QStringLiteral("units"), m.scaling.unit);
         writeMath(m.scaling, m.hasScaling);
+        writeOutputType(m.scaling, m.hasScaling, m.displayRadix);
         w.writeEndElement();
         w.writeEndElement(); // XDFTABLE
     }
