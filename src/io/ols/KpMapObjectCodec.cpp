@@ -706,8 +706,22 @@ QVector<MapInfo> parseMapObjects(
         const bool boolAt50 = b50Bytes && payload.at(int(cursor)) != 0; // +50 (gate 74)
         cursor += b50Bytes; // +50
         cursor += c0Bytes; // +C0 (gate 123)
-        if ((schemaVersion >= 300 && !skip(6 * 8, QStringLiteral("map raw64 fields")))
-            || !skip(6 * 8, QStringLiteral("map float64 fields"))
+        // Native KpMapObjectCodec double-block shapes (IDA sub_426A90):
+        //   >=300 : 6 raw64 (+0xD0..+0xF8) + 6 extra fields  -> 96 B
+        //   67-299: 6 fields                                 -> 48 B
+        //   66    : 2 fields                                 -> 16 B
+        //   59-65 : no fields                                ->  0 B
+        //   <59   : 2 int32                                  ->  8 B
+        // The 67+ shapes are corpus-verified.  The older branches mirror the
+        // native code path verbatim; they only activate below the observed
+        // corpus range (oldest real file seen is schema 79), so they cannot be
+        // validated against a WinOLS fixture yet.
+        qsizetype doubleBlockBytes = 8;
+        if (schemaVersion >= 300)     doubleBlockBytes = 96;
+        else if (schemaVersion >= 67) doubleBlockBytes = 48;
+        else if (schemaVersion >= 66) doubleBlockBytes = 16;
+        else if (schemaVersion >= 59) doubleBlockBytes = 0;
+        if (!skip(doubleBlockBytes, QStringLiteral("map double block"))
             || cursor + 24 > sz) {
             if (cursor <= sz) fail(index, QStringLiteral("truncated map core"));
             return maps;
