@@ -126,8 +126,9 @@ struct AxisInfo {
     // Values:  1/8/9 = u8;  2 = u16 BE;  3 = u16 LE;  4 = u32 BE;  5 = u32 LE;
     //          6 = float BE;  7 = float LE;  10 = 64-bit BE;  11 = 64-bit LE;
     //          12 = double BE;  13 = double LE.
-    // 0 = "unknown / not from OLS format" (A2L imports leave this at 0 and rely on
-    // the ptsDataSize/ptsSigned pair instead).
+    // 0 = "unknown / not from OLS format" (A2L integer imports leave this at 0
+    // and rely on the ptsDataSize/ptsSigned pair; A2L float imports map their
+    // FLOAT32/FLOAT64 datatype onto 6/7/12/13 so the codec decodes IEEE).
     uint32_t    ptsDataType = 0;
     bool        ptsBigEndian = false; // true for BE variants of ptsDataType
     bool        reverse = false;      // WinOLS StuetzX/Y.bRueckwaerts (mirror/backwards)

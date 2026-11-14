@@ -30,6 +30,7 @@ struct A2LCharacteristic {
     MapDimensions dimensions;
     int dataSize = 2;
     bool dataSigned = false;
+    bool isFloat = false;       // FNC_VALUES datatype is FLOAT32/FLOAT64
     int dataLength = 0;
     QString compuMethodRef;
     QString recordLayoutRef;    // name of the RECORD_LAYOUT used
@@ -90,6 +91,7 @@ private:
     QMap<QString, bool>         m_recordLayoutColMajor; // layout name → true if COLUMN_DIR
     QMap<QString, int>          m_recordLayoutDataSize; // layout name → FNC_VALUES byte size
     QMap<QString, bool>         m_recordLayoutSigned;   // layout name → FNC_VALUES is signed
+    QMap<QString, bool>         m_recordLayoutIsFloat;  // layout name → FNC_VALUES is float
     QMap<QString, int>          m_recordLayoutAxisSkip;  // layout name → NO_AXIS_PTS_X byte size
     QMap<QString, int>          m_recordLayoutAxisSkipY; // layout name → NO_AXIS_PTS_Y byte size
     QMap<QString, int>          m_recordLayoutAxisSize;  // layout name → AXIS_PTS_X datatype byte size

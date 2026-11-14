@@ -196,6 +196,7 @@ void A2LParser::parseCharacteristics(const QString &text)
             if (m_recordLayoutDataSize.contains(ch.recordLayoutRef)) {
                 ch.dataSize   = m_recordLayoutDataSize[ch.recordLayoutRef];
                 ch.dataSigned = m_recordLayoutSigned.value(ch.recordLayoutRef, false);
+                ch.isFloat    = m_recordLayoutIsFloat.value(ch.recordLayoutRef, false);
             } else {
                 // Fallback: heuristic from layout name
                 QString layout = ch.recordLayoutRef.toUpper();
@@ -384,6 +385,14 @@ static int datatypeToSize(const QString &dt)
     return 0; // unknown
 }
 
+// Check if ASAP2 datatype is floating point
+static bool datatypeIsFloat(const QString &dt)
+{
+    const QString u = dt.toUpper();
+    return u == "FLOAT32_IEEE" || u == "FLOAT32" || u == "A_FLOAT32"
+        || u == "FLOAT64_IEEE" || u == "FLOAT64" || u == "A_FLOAT64";
+}
+
 // Check if ASAP2 datatype is signed
 static bool datatypeIsSigned(const QString &dt)
 {
@@ -398,6 +407,7 @@ void A2LParser::parseRecordLayouts(const QString &text)
     m_recordLayoutColMajor.clear();
     m_recordLayoutDataSize.clear();
     m_recordLayoutSigned.clear();
+    m_recordLayoutIsFloat.clear();
     m_recordLayoutAxisSkip.clear();
     m_recordLayoutAxisSkipY.clear();
     m_recordLayoutAxisSize.clear();
@@ -416,6 +426,7 @@ void A2LParser::parseRecordLayouts(const QString &text)
             if (sz > 0) {
                 m_recordLayoutDataSize[name] = sz;
                 m_recordLayoutSigned[name] = datatypeIsSigned(fm.captured(1));
+                m_recordLayoutIsFloat[name] = datatypeIsFloat(fm.captured(1));
             }
         }
         // NO_AXIS_PTS_X/Y → count header sizes
@@ -630,6 +641,14 @@ QVector<MapInfo> A2LParser::getMapList() const
         m.dimensions = c.dimensions;
         m.dataSize = c.dataSize > 0 ? c.dataSize : 2;
         m.dataSigned = c.dataSigned;
+        if (c.isFloat) {
+            // Map the ASAP2 float datatype onto the OLS cell-type codes so the
+            // codec decodes IEEE floats instead of integers.
+            const bool be = (m_byteOrder == ByteOrder::BigEndian);
+            if (m.dataSize == 4) m.cellDataType = be ? 6 : 7;
+            else if (m.dataSize == 8) m.cellDataType = be ? 12 : 13;
+            m.cellBigEndian = be;
+        }
         if (!c.compuMethodRef.isEmpty() && m_compuMethods.contains(c.compuMethodRef)) {
             m.scaling = m_compuMethods[c.compuMethodRef];
             m.hasScaling = true;
