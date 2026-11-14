@@ -5,6 +5,7 @@
  */
 
 #include "map3dsimwidget.h"
+#include "mapvaluecodec.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QMouseEvent>
@@ -303,30 +304,14 @@ void Map3DSimWidget::rebuildGrid()
     if (m_cols < 1 || m_rows < 1) return;
 
     const uchar *d = reinterpret_cast<const uchar *>(m_data.constData());
-    int dataStart = m_map.address + m_map.mapDataOffset;
-    int cs = m_map.dataSize;
-    bool colMaj = m_map.columnMajor;
-    bool isSigned = m_map.dataSigned;
 
     m_grid.resize(m_rows); m_minVal = 1e30; m_maxVal = -1e30;
     for (int r = 0; r < m_rows; r++) {
         m_grid[r].resize(m_cols);
         for (int c = 0; c < m_cols; c++) {
-            int idx = colMaj ? c * m_rows + r : r * m_cols + c;
-            int off = dataStart + idx * cs;
-            if (off + cs > m_data.size()) { m_grid[r][c] = 0; continue; }
-            uint32_t raw = 0;
-            if (m_byteOrder == ByteOrder::BigEndian)
-                for (int b = 0; b < cs; b++) raw = (raw << 8) | d[off + b];
-            else
-                for (int b = cs - 1; b >= 0; b--) raw = (raw << 8) | d[off + b];
-            double val = raw;
-            if (isSigned) {
-                if (cs == 1 && raw > 127) val = (int8_t)raw;
-                else if (cs == 2 && raw > 32767) val = (int16_t)raw;
-                else if (cs == 4 && raw > 2147483647u) val = (int32_t)raw;
-            }
-            if (m_map.hasScaling) val = m_map.scaling.toPhysical(val);
+            const CodecResult value = MapValueCodec::decode(
+                m_data, m_map.cellOffset(r, c), m_map, m_byteOrder);
+            const double val = value.physicalValue;
             m_grid[r][c] = val;
             if (val < m_minVal) m_minVal = val;
             if (val > m_maxVal) m_maxVal = val;
@@ -339,14 +324,12 @@ void Map3DSimWidget::rebuildGrid()
     auto readAxis = [&](int count, const AxisInfo &ai, QVector<double> &out) {
         for (int i = 0; i < count; i++) {
             if (ai.hasPtsAddress) {
-                int off = ai.ptsAddress + i * ai.ptsDataSize;
+                int off = ai.ptsAddress + i * qMax(1, ai.ptsDataSize);
                 if (off + ai.ptsDataSize <= m_data.size()) {
-                    uint32_t raw = 0;
-                    if (m_byteOrder == ByteOrder::BigEndian)
-                        for (int b = 0; b < ai.ptsDataSize; b++) raw = (raw << 8) | d[off + b];
-                    else
-                        for (int b = ai.ptsDataSize - 1; b >= 0; b--) raw = (raw << 8) | d[off + b];
-                    double v = raw;
+                    double v = readTypedRomValue(
+                        reinterpret_cast<const uint8_t *>(m_data.constData()),
+                        m_data.size(), uint32_t(off), ai.ptsDataSize,
+                        axisByteOrder(ai, m_byteOrder), ai.ptsSigned, ai.ptsDataType);
                     if (ai.hasScaling) v = ai.scaling.toPhysical(v);
                     out[i] = v;
                 } else out[i] = i;

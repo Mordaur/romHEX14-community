@@ -5,6 +5,7 @@
  */
 
 #include "map3dwidget.h"
+#include "mapvaluecodec.h"
 #include <QPainter>
 #include <QMouseEvent>
 #include <QWheelEvent>
@@ -44,21 +45,16 @@ void Map3DWidget::resetView()
 
 QVector<QVector<double>> Map3DWidget::extractGrid() const
 {
-    const uint8_t *raw = reinterpret_cast<const uint8_t*>(m_data.constData());
-    int dataLen = m_data.size();
-    int cols = m_map.dimensions.x;
+    int cols = qMax(1, m_map.dimensions.x);
     int rows = qMax(1, m_map.dimensions.y);
     QVector<QVector<double>> grid(rows);
 
     for (int r = 0; r < rows; r++) {
         grid[r].resize(cols);
         for (int c = 0; c < cols; c++) {
-            uint32_t offset = m_map.address + m_map.mapDataOffset
-                             + uint32_t(m_map.columnMajor ? c * rows + r : r * cols + c) * m_cellSize;
-            uint32_t rv = readRomValue(raw, dataLen, offset, m_cellSize, m_byteOrder);
-            grid[r][c] = m_map.hasScaling
-                         ? m_map.scaling.toPhysical(signExtendRaw(rv, m_cellSize, m_map.dataSigned))
-                         : signExtendRaw(rv, m_cellSize, m_map.dataSigned);
+            const CodecResult value = MapValueCodec::decode(
+                m_data, m_map.cellOffset(r, c), m_map, m_byteOrder);
+            grid[r][c] = value.physicalValue;
         }
     }
     return grid;
