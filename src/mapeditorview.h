@@ -19,6 +19,8 @@
 #include <QSpinBox>
 #include <QVector>
 #include "romdata.h"
+#include "mapvaluecodec.h"
+#include "maplink.h"
 #include "map3dwidget.h"
 #include "map3dsimwidget.h"
 
@@ -112,6 +114,16 @@ private:
     void rebuildTablePreservingGridState();
     // Current physical value of one cell (respects scaling/sign/byte order).
     double cellPhys(int row, int col) const;
+    // Storage-linear index of a visual cell (respects inverse/mirror/columnMajor).
+    int storageIndexFor(int row, int col) const;
+    // WinOLS map-link adjustment for one cell (+0x90). Empty when unlinked.
+    MapLinkAdjustment linkAdjustment(int row, int col) const;
+    // Apply a link adjustment to a raw value using the map's conversion form.
+    double adjustPhysical(double raw, const MapLinkAdjustment &adj) const;
+    // Decode one cell and apply the link adjustment.
+    double physicalAt(int row, int col, const QByteArray &data) const;
+    // Inverse of physicalAt: physical -> encoded bytes with the link folded in.
+    CodecResult encodePhysicalAt(int row, int col, double phys) const;
     // True when the grid is a read-only view (showing original, or a
     // difference view) and edits must be blocked.
     bool isReadOnlyView() const;

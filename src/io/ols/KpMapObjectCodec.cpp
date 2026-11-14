@@ -1403,20 +1403,8 @@ QVector<MapInfo> kpParseObjects(const QByteArray &stream, uint32_t schemaVersion
             : parseMapObjects(stream, baseAddress, romSize, folderPaths, records,
                               warnings, schemaVersion, requireExact, consumedOut);
 
-    // Linked maps (+0x90) are preserved but their adjustment is not applied
-    // yet.  WinOLS reads a linked map/axis operand and folds it into the
-    // displayed value (analysis/winols-audit/06 §2); warn so nobody tunes a
-    // linked map against unadjusted numbers.
-    if (warnings) {
-        int linked = 0;
-        for (const MapInfo &map : maps)
-            if (map.mapLink != -1) ++linked;
-        if (linked > 0) {
-            warnings->append(KpImporter::tr(
-                "%1 map(s) use WinOLS map linking; values are imported without "
-                "the linked-map adjustment").arg(linked));
-        }
-    }
+    // Linked maps (+0x90) are evaluated by MapLink/MapEditorView; the import
+    // path only needs to preserve the selector (MapInfo::mapLink).
     return maps;
 }
 

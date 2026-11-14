@@ -6,6 +6,7 @@
 
 #include "mapeditorview.h"
 #include "mapvaluecodec.h"
+#include "maplink.h"
 #include "project.h"
 #include "appconfig.h"
 #include "appconstants.h"
@@ -1394,7 +1395,7 @@ void MapEditorView::buildTable()
             const uint32_t off = visualCellOffset(r, c);
             const CodecResult value = MapValueCodec::decode(src, off, m_map, m_byteOrder);
             rawV[r][c] = value.rawBits;
-            const double p = value.physicalValue;
+            const double p = adjustPhysical(value.rawValue, linkAdjustment(r, c));
             // Non-finite float cells are rendered explicitly by the codec but
             // must not poison min/max or heat-map arithmetic.
             physV[r][c] = std::isfinite(p) ? p : 0.0;
@@ -1425,7 +1426,7 @@ void MapEditorView::buildTable()
                 if (!isVisualCell(r, c)) continue;
                 const uint32_t off = visualCellOffset(r, c);
                 const CodecResult original = MapValueCodec::decode(m_originalData, off, m_map, m_byteOrder);
-                const double op = original.physicalValue;
+                const double op = adjustPhysical(original.rawValue, linkAdjustment(r, c));
                 double d;
                 if (m_displayMode == DisplayMode::DeltaPct)
                     d = (op != 0.0) ? (physV[r][c] - op) / std::fabs(op) * 100.0
@@ -1560,9 +1561,12 @@ void MapEditorView::buildTable()
                 bg = heatColor(pct);
                 const int luma = bg.red()*299 + bg.green()*587 + bg.blue()*114;
                 fg = (luma > 100000) ? QColor(0x0d,0x0d,0x0d) : QColor(0xf5,0xf5,0xf5);
-                const CodecResult current = MapValueCodec::decode(src,
+                CodecResult current = MapValueCodec::decode(src,
                     visualCellOffset(r, c),
                     m_map, m_byteOrder);
+                if (!rawMode)
+                    current.physicalValue =
+                        adjustPhysical(current.rawValue, linkAdjustment(r, c));
                 if (rawMode) {
                     display = MapValueCodec::formatRaw(current, m_map,
                         m_displayMode == DisplayMode::RawHex);
@@ -1630,7 +1634,7 @@ void MapEditorView::buildTable()
 // ═══════════════════════════════════════════════════════════════════════════════
 CellEdit MapEditorView::writeCell(int row, int col, double newPhys)
 {
-    const CodecResult encoded = MapValueCodec::physicalToBytes(newPhys, m_map, m_byteOrder);
+    const CodecResult encoded = encodePhysicalAt(row, col, newPhys);
     if (!encoded.isUsable()) return {};
     return writeCellBytes(row, col, encoded.rawBytes);
 }
@@ -1784,7 +1788,7 @@ void MapEditorView::applyBatchOp(int mode)
     bool clamped = false;
     for (const auto &s : sel) {
         const CodecResult current = MapValueCodec::decode(m_data, visualCellOffset(s.row, s.col), m_map, m_byteOrder);
-        const double phys = current.physicalValue;
+        const double phys = adjustPhysical(current.rawValue, linkAdjustment(s.row, s.col));
 
         double newPhys;
         switch (mode) {
@@ -1792,7 +1796,7 @@ void MapEditorView::applyBatchOp(int mode)
         case 1:  newPhys = phys + delta;                  break;
         default: newPhys = delta;                          break;
         }
-        const CodecResult encoded = MapValueCodec::physicalToBytes(newPhys, m_map, m_byteOrder);
+        const CodecResult encoded = encodePhysicalAt(s.row, s.col, newPhys);
         if (!encoded.isUsable()) continue;
         clamped |= encoded.needsConfirmation();
         const CellEdit edit = writeCellBytes(s.row, s.col, encoded.rawBytes);
@@ -1819,7 +1823,69 @@ bool MapEditorView::isReadOnlyView() const
 
 double MapEditorView::cellPhys(int row, int col) const
 {
-    return MapValueCodec::decode(m_data, visualCellOffset(row, col), m_map, m_byteOrder).physicalValue;
+    return physicalAt(row, col, m_data);
+}
+
+MapLinkAdjustment MapEditorView::linkAdjustment(int row, int col) const
+{
+    MapLinkAdjustment adjustment;
+    if (m_map.mapLink < 0 || !m_syncProject) return adjustment;
+    const int index = storageIndexFor(row, col);
+    if (index < 0) return adjustment;
+    return MapLink::resolve(m_map, index, col, row, m_syncProject->maps,
+                            m_data, m_byteOrder);
+}
+
+double MapEditorView::adjustPhysical(double raw, const MapLinkAdjustment &adj) const
+{
+    if (!adj.active || m_map.ignoreScaling) return raw;   // bOriginal wins
+    const CompuMethod &cm = m_map.scaling;
+    if (!m_map.hasScaling || cm.type == CompuMethod::Type::Identical)
+        return raw * adj.factor + adj.offset;
+    if (cm.type == CompuMethod::Type::Linear)
+        return raw * (cm.linA * adj.factor) + (cm.linB + adj.offset);
+    if (cm.type == CompuMethod::Type::RationalFunction && cm.rfE == 1.0) {
+        // WinOLS reciprocal: phys = factor/(raw + preOffset) + offset.
+        const double pre = -cm.rfB;
+        const double factor = (cm.rfC - cm.rfB * cm.rfF) * adj.factor;
+        const double offset = -cm.rfF + adj.offset;
+        return (raw + pre != 0.0) ? factor / (raw + pre) + offset : 0.0;
+    }
+    return raw;   // A2L-style rationals do not carry WinOLS links
+}
+
+double MapEditorView::physicalAt(int row, int col, const QByteArray &data) const
+{
+    const CodecResult value = MapValueCodec::decode(
+        data, visualCellOffset(row, col), m_map, m_byteOrder);
+    return adjustPhysical(value.rawValue, linkAdjustment(row, col));
+}
+
+CodecResult MapEditorView::encodePhysicalAt(int row, int col, double phys) const
+{
+    const MapLinkAdjustment adj = linkAdjustment(row, col);
+    if (!adj.active || m_map.ignoreScaling)
+        return MapValueCodec::physicalToBytes(phys, m_map, m_byteOrder);
+
+    const CompuMethod &cm = m_map.scaling;
+    double raw = 0.0;
+    if (!m_map.hasScaling || cm.type == CompuMethod::Type::Identical) {
+        if (adj.factor == 0.0) return {};
+        raw = (phys - adj.offset) / adj.factor;
+    } else if (cm.type == CompuMethod::Type::Linear) {
+        const double factor = cm.linA * adj.factor;
+        const double offset = cm.linB + adj.offset;
+        if (factor == 0.0) return {};
+        raw = (phys - offset) / factor;
+    } else if (cm.type == CompuMethod::Type::RationalFunction && cm.rfE == 1.0) {
+        const double pre = -cm.rfB;
+        const double factor = (cm.rfC - cm.rfB * cm.rfF) * adj.factor;
+        const double offset = -cm.rfF + adj.offset;
+        raw = (phys == offset) ? 0.0 : factor / (phys - offset) - pre;
+    } else {
+        return MapValueCodec::physicalToBytes(phys, m_map, m_byteOrder);
+    }
+    return MapValueCodec::rawToBytes(raw, m_map, m_byteOrder);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1963,7 +2029,7 @@ void MapEditorView::commitInlineEditor(int dCol, int dRow)
         } else {
             newPhys = QLocale::c().toDouble(m_inlineEdit->text().trimmed(), &ok);
         }
-        if (ok) encoded = MapValueCodec::physicalToBytes(newPhys, m_map, m_byteOrder);
+        if (ok) encoded = encodePhysicalAt(m_editRow, m_editCol, newPhys);
     }
     if (!encoded.isUsable()) {
         // Empty input is a valid intermediate QLineEdit state, but it is not a
@@ -2053,7 +2119,14 @@ bool MapEditorView::isVisualCell(int row, int col) const
 
 uint32_t MapEditorView::visualCellOffset(int row, int col) const
 {
-    if (!isVisualCell(row, col)) return std::numeric_limits<uint32_t>::max();
+    const int index = storageIndexFor(row, col);
+    if (index < 0) return std::numeric_limits<uint32_t>::max();
+    return m_map.cellDataStart() + uint32_t(index) * uint32_t(m_cellSize);
+}
+
+int MapEditorView::storageIndexFor(int row, int col) const
+{
+    if (!isVisualCell(row, col)) return -1;
     const int nativeCols = qMax(1, m_map.dimensions.x);
     const int nativeRows = qMax(1, m_map.dimensions.y);
     int nativeRow = 0;
@@ -2075,7 +2148,7 @@ uint32_t MapEditorView::visualCellOffset(int row, int col) const
     const int srcCol = reversedAxisIndex(nativeCol, nativeCols, m_map.xAxis.reverse);
     const int storageIndex = m_map.columnMajor
         ? srcCol * nativeRows + srcRow : srcRow * nativeCols + srcCol;
-    return m_map.cellDataStart() + uint32_t(storageIndex) * m_cellSize;
+    return storageIndex;
 }
 
 int MapEditorView::firstDataCol() const { return 0; }
@@ -2342,7 +2415,7 @@ void MapEditorView::pasteFromClipboard()
                     value = QLocale::c().toDouble(vals[dc].trimmed(), &ok);
                 }
                 if (!ok) continue;
-                encoded = MapValueCodec::physicalToBytes(value, m_map, m_byteOrder);
+                encoded = encodePhysicalAt(r, c, value);
             }
             if (!encoded.isUsable()) continue;
             clamped |= encoded.needsConfirmation();
