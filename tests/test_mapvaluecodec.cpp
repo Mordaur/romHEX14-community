@@ -161,6 +161,22 @@ static void testIgnoreScaling()
           "bOriginal reciprocal inverse maps 1/4 back to 0");
 }
 
+static void testParsePhysicalText()
+{
+    qDebug() << "\n=== radix text parsing ===";
+    double v = 0.0;
+    CHECK(MapValueCodec::parsePhysicalText("1A", 16, &v) && v == 26.0,
+          "hex 1A -> 26");
+    CHECK(MapValueCodec::parsePhysicalText("-1a", 16, &v) && v == -26.0,
+          "signed hex -1a -> -26");
+    CHECK(MapValueCodec::parsePhysicalText("0x10", 16, &v) && v == 16.0,
+          "0x prefix accepted");
+    CHECK(MapValueCodec::parsePhysicalText("101", 2, &v) && v == 5.0,
+          "binary 101 -> 5");
+    CHECK(!MapValueCodec::parsePhysicalText("12", 2, &v),
+          "invalid binary rejected");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -169,6 +185,7 @@ int main(int argc, char **argv)
     testBitWriteRefused();
     testRomValueWidths();
     testIgnoreScaling();
+    testParsePhysicalText();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }

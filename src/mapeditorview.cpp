@@ -1900,7 +1900,11 @@ void MapEditorView::openInlineEditor(const QString &prefill)
     // Pre-fill with current value (unless a typed character was provided)
     const bool rawHex = m_displayMode == DisplayMode::RawHex;
     const bool rawDec = m_displayMode == DisplayMode::RawDec;
-    m_inlineEdit->setValidator(rawHex ? nullptr
+    // The Values view renders hex/binary when the map radix is 16/2, so the
+    // numeric validator must be off or the prefilled text is rejected.
+    const bool valuesRadix = m_displayMode == DisplayMode::Values
+        && (m_map.displayRadix == 16 || m_map.displayRadix == 2);
+    m_inlineEdit->setValidator(rawHex || valuesRadix ? nullptr
         : m_inlineEdit->findChild<QDoubleValidator *>());
     if (prefill.isEmpty()) {
         const uint32_t off = visualCellOffset(m_editRow, m_editCol);
@@ -1952,7 +1956,13 @@ void MapEditorView::commitInlineEditor(int dCol, int dRow)
         encoded = MapValueCodec::parseRaw(m_inlineEdit->text(), m_map, m_byteOrder, rawHex);
     } else {
         bool ok = false;
-        const double newPhys = QLocale::c().toDouble(m_inlineEdit->text().trimmed(), &ok);
+        double newPhys = 0.0;
+        if (m_map.displayRadix == 16 || m_map.displayRadix == 2) {
+            ok = MapValueCodec::parsePhysicalText(m_inlineEdit->text(),
+                                                  m_map.displayRadix, &newPhys);
+        } else {
+            newPhys = QLocale::c().toDouble(m_inlineEdit->text().trimmed(), &ok);
+        }
         if (ok) encoded = MapValueCodec::physicalToBytes(newPhys, m_map, m_byteOrder);
     }
     if (!encoded.isUsable()) {
@@ -2324,7 +2334,13 @@ void MapEditorView::pasteFromClipboard()
                     m_displayMode == DisplayMode::RawHex);
             } else {
                 bool ok = false;
-                const double value = QLocale::c().toDouble(vals[dc].trimmed(), &ok);
+                double value = 0.0;
+                if (m_map.displayRadix == 16 || m_map.displayRadix == 2) {
+                    ok = MapValueCodec::parsePhysicalText(vals[dc],
+                                                          m_map.displayRadix, &value);
+                } else {
+                    value = QLocale::c().toDouble(vals[dc].trimmed(), &ok);
+                }
                 if (!ok) continue;
                 encoded = MapValueCodec::physicalToBytes(value, m_map, m_byteOrder);
             }

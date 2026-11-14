@@ -426,6 +426,23 @@ CodecResult MapValueCodec::parseRaw(const QString &text, const MapInfo &map,
     return decoded;
 }
 
+bool MapValueCodec::parsePhysicalText(const QString &text, int radix, double *out)
+{
+    if (!out || (radix != 16 && radix != 2)) return false;
+    QString s = text.trimmed();
+    if (s.isEmpty()) return false;
+    bool negative = false;
+    if (s.startsWith(QLatin1Char('-'))) { negative = true; s.remove(0, 1); }
+    else if (s.startsWith(QLatin1Char('+'))) { s.remove(0, 1); }
+    if (radix == 16 && s.startsWith(QLatin1String("0x"), Qt::CaseInsensitive))
+        s.remove(0, 2);
+    bool ok = false;
+    const qulonglong magnitude = s.toULongLong(&ok, radix);
+    if (!ok) return false;
+    *out = negative ? -double(magnitude) : double(magnitude);
+    return true;
+}
+
 QString MapValueCodec::formatPhysical(const CodecResult &value, const MapInfo &map)
 {
     if (std::isnan(value.physicalValue)) return QStringLiteral("NaN");
