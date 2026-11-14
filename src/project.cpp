@@ -286,7 +286,7 @@ static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
 
 static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
 {
-    w.startMap(26);
+    w.startMap(28);
     w.append(QLatin1String("name"));        w.append(m.name);
     w.append(QLatin1String("id"));          w.append(m.id);
     w.append(QLatin1String("desc"));        w.append(m.description);
@@ -313,6 +313,8 @@ static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
     w.append(QLatin1String("colMajor"));    w.append(m.columnMajor);
     w.append(QLatin1String("userNotes"));   w.append(m.userNotes);
     w.append(QLatin1String("folder"));      w.append(m.folderPath);
+    w.append(QLatin1String("marker"));      w.append(m.markerPos);
+    w.append(QLatin1String("mapLink"));     w.append(m.mapLink);
     w.endMap();
 }
 
@@ -884,6 +886,8 @@ static MapInfo decodeMapInfo(const QCborMap &m)
     mi.columnMajor    = m[QLatin1String("colMajor")].toBool();
     mi.userNotes      = m[QLatin1String("userNotes")].toString();
     mi.folderPath     = m[QLatin1String("folder")].toString();
+    mi.markerPos      = static_cast<int>(m[QLatin1String("marker")].toInteger(0));
+    mi.mapLink        = static_cast<int>(m[QLatin1String("mapLink")].toInteger(-1));
     return mi;
 }
 

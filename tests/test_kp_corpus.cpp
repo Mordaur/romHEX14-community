@@ -202,6 +202,7 @@ int main(int argc, char **argv)
     qint64 reciprocal = 0, signedMaps = 0, viewFlagged = 0;
     qint64 mapRadix = 0, axisRadix = 0, axisReciprocal = 0;
     qint64 bitCells = 0, bitAxes = 0, stridedMaps = 0;
+    qint64 markerSet = 0, linkedMaps = 0;
     QHash<uint32_t, int> schemaHist;
     QHash<QString, int> errorHist;
     QHash<QString, int> warnHist;
@@ -255,6 +256,8 @@ int main(int argc, char **argv)
                 || mi.yAxis.scaling.type == CompuMethod::Type::RationalFunction)
                 ++axisReciprocal;
             if (mi.cellDataType == 8 || mi.cellDataType == 9) ++bitCells;
+            if (mi.markerPos != 0) ++markerSet;
+            if (mi.mapLink != -1) ++linkedMaps;
             if (mi.xAxis.ptsDataType == 8 || mi.xAxis.ptsDataType == 9
                 || mi.yAxis.ptsDataType == 8 || mi.yAxis.ptsDataType == 9)
                 ++bitAxes;
@@ -288,11 +291,13 @@ int main(int argc, char **argv)
         "  axis recipr. : %12\n"
         "  bit cells    : %13\n"
         "  bit axes     : %14\n"
-        "  total time   : %15 ms")
+        "  marker set   : %15\n"
+        "  linked maps  : %16\n"
+        "  total time   : %17 ms")
         .arg(files.size()).arg(ok).arg(empty).arg(failed)
         .arg(totalMaps).arg(unmapped).arg(signedMaps).arg(reciprocal)
         .arg(viewFlagged).arg(mapRadix).arg(axisRadix).arg(axisReciprocal)
-        .arg(bitCells).arg(bitAxes).arg(totalMs);
+        .arg(bitCells).arg(bitAxes).arg(markerSet).arg(linkedMaps).arg(totalMs);
 
     if (!schemaHist.isEmpty()) {
         qInfo().noquote() << "  schema versions (files | maps | unmapped):";

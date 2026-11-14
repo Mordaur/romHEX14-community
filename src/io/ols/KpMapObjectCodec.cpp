@@ -629,12 +629,30 @@ QVector<MapInfo> parseMapObjects(
         };
 
         // Ghidra: KpMapObjectCodec::prefix fields introduced at serializer
-        // gates 268 and 282.  +1A0 is a 1-byte flag (native `bool bShowInTree`),
-        // +90 is a 4-byte enum (native `nAlignmentFlags`).  Neither projected
-        // to MapInfo — consumed to keep cursor aligned with native codec.
-        if ((schemaVersion >= 268 && !skip(1, QStringLiteral("map +1A0")))
-            || (schemaVersion >= 282 && !skip(4, QStringLiteral("map +90"))))
-            return maps;
+        // gates 268 and 282.
+        //   +0x1A0 = per-record `marker` byte (WinOLS SMP property "marker",
+        //            analysis/winols-audit/01-map-property-codec.md §2.3).
+        //   +0x90  = linked-map selector/operator: -1 = unlinked,
+        //            0..mapCount-1 = linked map, 2xxxxxxx/1xxxxxxx = user X/Y
+        //            axis operand (analysis/winols-audit/06 §2).
+        uint8_t markerByte = 0;
+        int32_t mapLink = -1;
+        if (schemaVersion >= 268) {
+            if (cursor + 1 > sz) {
+                fail(index, QStringLiteral("truncated map marker"));
+                return maps;
+            }
+            markerByte = uint8_t(payload.at(int(cursor)));
+            cursor += 1;
+        }
+        if (schemaVersion >= 282) {
+            if (cursor + 4 > sz) {
+                fail(index, QStringLiteral("truncated map link operator"));
+                return maps;
+            }
+            mapLink = peekI32(payload, cursor);
+            cursor += 4;
+        }
         Kp750SerializedString ignoredFirst;
         qsizetype structuredEnd = 0;
         if (schemaVersion >= 287) {
@@ -849,6 +867,8 @@ QVector<MapInfo> parseMapObjects(
         MapInfo map;
         map.name = displayName.text;
         map.id = technicalId.text;
+        map.markerPos = int(markerByte);   // WinOLS +0x1A0 `marker` byte
+        map.mapLink = mapLink;             // WinOLS +0x90 linked-map selector
         map.description = !ignoredFirst.text.isEmpty() ? ignoredFirst.text
                           : ((propertyName.text != displayName.text) ? propertyName.text : QString());
         map.type = typeFromKpKind(kind, dx, dy);
@@ -1112,7 +1132,10 @@ QVector<MapInfo> parseMapObjects292(
         const qsizetype recordStart = cursor;
         auto need = [&](qsizetype bytes) { return bytes >= 0 && cursor + bytes <= size; };
         if (!need(5)) { warn(index, QStringLiteral("truncated prefix")); return maps; }
-        cursor += 5; // +0x1a0 byte, +0x90 int
+        // Gate 268 `marker` byte then gate 282 linked-map selector.
+        const uint8_t markerByte292 = uint8_t(payload.at(int(cursor)));
+        const int32_t mapLink292 = peekI32(payload, cursor + 1);
+        cursor += 5;
         Kp750SerializedString ignored, displayName, technicalId, propertyName, unit;
         if (!readLegacyKpString(payload, cursor, size, &ignored)) {
             warn(index, QStringLiteral("invalid first string")); return maps;
@@ -1200,6 +1223,8 @@ QVector<MapInfo> parseMapObjects292(
         MapInfo map;
         map.name = displayName.text;
         map.id = technicalId.text;
+        map.markerPos = int(markerByte292);  // WinOLS +0x1A0 `marker` byte
+        map.mapLink = mapLink292;            // WinOLS +0x90 linked-map selector
         map.description = !ignored.text.isEmpty() ? ignored.text
                           : ((propertyName.text != displayName.text) ? propertyName.text : QString());
         map.type = typeFromKpKind(kind, dx, dy);
