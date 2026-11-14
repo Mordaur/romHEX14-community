@@ -204,9 +204,15 @@ set(SOURCES
     src/io/ols/OlsProjectMetadata.cpp
     src/io/ols/OlsVersionDirectory.cpp
     src/io/ols/OlsRomExtractor.cpp
-    src/io/ols/OlsKennfeldParser.cpp
+    src/io/ols/OlsMapLocator.cpp
+    src/io/ols/OlsProjectImporter.cpp
     src/io/ols/OlsImporter.cpp
     src/io/ols/KpImporter.cpp
+    src/io/ols/KpMapObjectCodec.cpp
+    src/io/ols/KpArchiveReader.cpp
+    src/io/ols/ImportModelCodec.cpp
+    src/io/ols/RootRecordCodec.cpp
+    src/io/ols/FolderCodec.cpp
     src/module/ModuleRegistry.cpp
     src/module/BcmProfile.cpp
     src/module/ModulePanel.cpp
@@ -343,9 +349,15 @@ set(HEADERS
     src/io/ols/OlsProjectMetadata.h
     src/io/ols/OlsVersionDirectory.h
     src/io/ols/OlsRomExtractor.h
-    src/io/ols/OlsKennfeldParser.h
+    src/io/ols/OlsMapLocator.h
+    src/io/ols/OlsProjectImporter.h
     src/io/ols/OlsImporter.h
     src/io/ols/KpImporter.h
+    src/io/ols/KpMapObjectCodec.h
+    src/io/ols/KpArchiveReader.h
+    src/io/ols/ImportModelCodec.h
+    src/io/ols/RootRecordCodec.h
+    src/io/ols/FolderCodec.h
     src/module/ModuleData.h
     src/module/ModuleProfile.h
     src/module/ModuleRegistry.h
@@ -596,6 +608,11 @@ endif()
 add_executable(test_mapdetect_corpus tests/test_mapdetect_corpus.cpp
     src/io/ols/MapAutoDetect.cpp
     src/io/ols/KpImporter.cpp
+    src/io/ols/KpMapObjectCodec.cpp
+    src/io/ols/KpArchiveReader.cpp
+    src/io/ols/ImportModelCodec.cpp
+    src/io/ols/RootRecordCodec.cpp
+    src/io/ols/FolderCodec.cpp
     src/io/ols/ZipDecompressor.cpp
 )
 target_include_directories(test_mapdetect_corpus PRIVATE src)
@@ -606,6 +623,76 @@ if(ZLIB_FOUND)
     target_link_libraries(test_mapdetect_corpus PRIVATE ZLIB::ZLIB)
 else()
     target_link_libraries(test_mapdetect_corpus PRIVATE z)
+endif()
+
+# ── KP importer corpus harness (WinOLS parity) ─────────────────────────────
+# Imports every real .kp under $KP_CORPUS_DIR (or testdata/kp) and prints
+# parse/empty/fail rates plus schema and error histograms. Registered as a
+# ctest gate only when RX14_KP_CORPUS_DIR points at an existing corpus; the
+# harness then exits non-zero if any file fails to parse.
+add_executable(test_kp_corpus tests/test_kp_corpus.cpp
+    src/io/ols/KpImporter.cpp
+    src/io/ols/KpMapObjectCodec.cpp
+    src/io/ols/KpArchiveReader.cpp
+    src/io/ols/ImportModelCodec.cpp
+    src/io/ols/RootRecordCodec.cpp
+    src/io/ols/FolderCodec.cpp
+    src/io/ols/ZipDecompressor.cpp
+)
+target_include_directories(test_kp_corpus PRIVATE src)
+target_compile_definitions(test_kp_corpus PRIVATE
+    TESTDATA_DIR="${CMAKE_SOURCE_DIR}/testdata")
+target_link_libraries(test_kp_corpus PRIVATE Qt6::Core Qt6::Gui)
+if(ZLIB_FOUND)
+    target_link_libraries(test_kp_corpus PRIVATE ZLIB::ZLIB)
+else()
+    target_link_libraries(test_kp_corpus PRIVATE z)
+endif()
+
+# ── OLS importer corpus harness (WinOLS parity) ────────────────────────────
+# Imports every real .ols under $OLS_CORPUS_DIR (or the Damos archive) and
+# prints parse/empty/fail rates plus schema and error histograms. Not a gate.
+add_executable(test_ols_corpus tests/test_ols_corpus.cpp
+    src/io/ols/OlsProjectImporter.cpp
+    src/io/ols/OlsImporter.cpp
+    src/io/ols/KpImporter.cpp
+    src/io/ols/OlsHeader.cpp
+    src/io/ols/OlsProjectMetadata.cpp
+    src/io/ols/CArchiveReader.cpp
+    src/io/ols/OlsMagicScanner.cpp
+    src/io/ols/OlsVersionDirectory.cpp
+    src/io/ols/OlsRomExtractor.cpp
+    src/io/ols/OlsMapLocator.cpp
+    src/io/ols/KpMapObjectCodec.cpp
+    src/io/ols/KpArchiveReader.cpp
+    src/io/ols/ImportModelCodec.cpp
+    src/io/ols/RootRecordCodec.cpp
+    src/io/ols/FolderCodec.cpp
+    src/io/ols/ZipDecompressor.cpp
+)
+target_include_directories(test_ols_corpus PRIVATE src)
+target_link_libraries(test_ols_corpus PRIVATE Qt6::Core Qt6::Gui)
+if(ZLIB_FOUND)
+    target_link_libraries(test_ols_corpus PRIVATE ZLIB::ZLIB)
+else()
+    target_link_libraries(test_ols_corpus PRIVATE z)
+endif()
+
+add_executable(test_ols_folders tests/test_ols_folders.cpp
+    src/io/ols/FolderCodec.cpp
+    src/io/ols/KpArchiveReader.cpp
+    src/io/ols/KpImporter.cpp
+    src/io/ols/KpMapObjectCodec.cpp
+    src/io/ols/ImportModelCodec.cpp
+    src/io/ols/RootRecordCodec.cpp
+    src/io/ols/ZipDecompressor.cpp
+)
+target_include_directories(test_ols_folders PRIVATE src)
+target_link_libraries(test_ols_folders PRIVATE Qt6::Core Qt6::Gui)
+if(ZLIB_FOUND)
+    target_link_libraries(test_ols_folders PRIVATE ZLIB::ZLIB)
+else()
+    target_link_libraries(test_ols_folders PRIVATE z)
 endif()
 
 # ── Checksum plugin & engine unit/regression test harness ───────────────────
@@ -645,6 +732,23 @@ target_link_libraries(test_romdata_model PRIVATE Qt6::Core Qt6::Gui)
 add_test(NAME romdata_model COMMAND test_romdata_model)
 
 add_test(NAME mapdetect_corpus COMMAND test_mapdetect_corpus)
+# Corpus gates are opt-in: they register only when a real corpus directory is
+# configured, so a missing corpus never appears as a misleading "Passed".
+set(RX14_KP_CORPUS_DIR "" CACHE PATH
+    "Directory with .kp corpus files (registers the kp_corpus gate)")
+set(RX14_OLS_CORPUS_DIR "" CACHE PATH
+    "Directory with .ols corpus files (registers the ols_corpus gate)")
+if(EXISTS "${RX14_KP_CORPUS_DIR}")
+    add_test(NAME kp_corpus COMMAND test_kp_corpus "${RX14_KP_CORPUS_DIR}")
+else()
+    message(STATUS "kp_corpus gate disabled (set RX14_KP_CORPUS_DIR to enable)")
+endif()
+if(EXISTS "${RX14_OLS_CORPUS_DIR}")
+    add_test(NAME ols_corpus COMMAND test_ols_corpus "${RX14_OLS_CORPUS_DIR}")
+else()
+    message(STATUS "ols_corpus gate disabled (set RX14_OLS_CORPUS_DIR to enable)")
+endif()
+add_test(NAME ols_folders COMMAND test_ols_folders)
 add_test(NAME checksum_plugins COMMAND test_checksum_plugins)
 add_test(NAME obdunlock COMMAND test_obdunlock)
 add_test(NAME ols_mapjson COMMAND test_ols_mapjson WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

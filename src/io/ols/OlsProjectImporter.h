@@ -10,6 +10,7 @@
 #include "OlsProjectMetadata.h"
 #include "OlsVersionDirectory.h"
 #include "OlsRomExtractor.h"
+#include "FolderCodec.h"
 #include "../../romdata.h"
 
 #include <QByteArray>
@@ -36,6 +37,7 @@ struct OlsImportResult {
     QVector<OlsVersion>    versions;
     QString                error;
     QStringList            warnings;
+    QVector<KpFolderRecord> folders;
 };
 
 class OlsProjectImporter {

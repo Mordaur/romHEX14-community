@@ -65,8 +65,9 @@ OlsImportResult OlsProjectImporter::importFromBytes(const QByteArray &fileData)
     // import fails loudly instead of returning an empty/placeholder map set.
     QByteArray mapStream;
     QString locatorReason;
+    qsizetype mapStreamOffset = -1;
     if (!OlsMapLocator::findMapStream(fileData, schema, &mapStream,
-                                      &locatorReason)) {
+                                      &locatorReason, &mapStreamOffset)) {
         result.error = OlsProjectImporter::tr(
             "Schema-%1 OLS file: inline map-object stream not found (%2)")
             .arg(schema)
@@ -79,13 +80,33 @@ OlsImportResult OlsProjectImporter::importFromBytes(const QByteArray &fileData)
     if (!locatorReason.isEmpty())
         result.warnings.append(locatorReason);
 
+    // Parse once without folder paths to obtain the exact byte boundary. The
+    // folder array follows the map objects in the enclosing OLS stream.
+    qsizetype mapConsumed = -1;
+    QStringList boundaryWarnings;
+    kpParseObjects(
+        mapStream, static_cast<uint32_t>(schema),
+        /*baseAddress=*/0, /*romSize=*/static_cast<uint32_t>(fileData.size()),
+        /*folderPaths=*/{}, /*records=*/nullptr, &boundaryWarnings,
+        /*requireExact=*/false, &mapConsumed);
+
+    QHash<uint32_t, KpFolder> folders;
+    if (mapStreamOffset >= 0 && mapConsumed >= 0) {
+        const qsizetype folderOffset = mapStreamOffset + mapConsumed;
+        folders = parseOlsFolderTable(fileData, folderOffset,
+                                      static_cast<uint32_t>(schema),
+                                      &result.folders, &result.warnings);
+    }
+    const QHash<uint32_t, QString> folderPaths = resolveKpFolderPaths(folders);
+
     QVector<MapInfo> maps = kpParseObjects(
         mapStream, static_cast<uint32_t>(schema),
         /*baseAddress=*/0, /*romSize=*/static_cast<uint32_t>(fileData.size()),
-        /*folderPaths=*/{}, /*records=*/nullptr, &result.warnings,
+        folderPaths, /*records=*/nullptr, &result.warnings,
         /*requireExact=*/false);
 
     if (maps.isEmpty()) {
+        result.warnings += boundaryWarnings;
         result.warnings.append(OlsProjectImporter::tr(
             "Schema-%1 OLS file: map-object stream located (%2 bytes) but no "
             "maps could be decoded").arg(schema).arg(mapStream.size()));
@@ -219,16 +240,23 @@ OlsImportResult OlsProjectImporter::importFromBytes(const QByteArray &fileData)
                         && cellBytes != 8)
                         cellBytes = 2;
 
-                    int startOff = static_cast<int>(ax.ptsAddress);
-                    if (startOff < 0
-                        || startOff + count * cellBytes > ver.romData.size())
+                    // Bound with division, not multiplication: count and
+                    // cellBytes are file-derived and their product can
+                    // overflow int, silently bypassing an OOB guard.
+                    if (count > 0x10000)   // no real map has this many points
+                        return;
+                    const qsizetype startOff =
+                        static_cast<qsizetype>(ax.ptsAddress);
+                    const qsizetype available = ver.romData.size();
+                    if (startOff > available
+                        || qsizetype(count) > (available - startOff) / cellBytes)
                         return;
                     const auto *rom = reinterpret_cast<const uint8_t *>(
                         ver.romData.constData());
 
                     const uint32_t dt = ax.ptsDataType;
                     const bool sgn = ax.ptsSigned;
-                    auto decodeOne = [&](int off) -> double {
+                    auto decodeOne = [&](qsizetype off) -> double {
                         switch (dt) {
                         case 2: {
                             uint16_t v = (uint16_t(rom[off]) << 8) | rom[off + 1];
