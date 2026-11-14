@@ -167,6 +167,7 @@ struct MapInfo {
     int  displayRadix       = 10;      // Radix: 10, 16 or 2
     CompuMethod scaling;
     bool hasScaling = false;
+    bool ignoreScaling = false;  // WinOLS bOriginal (+0x109): show raw unscaled values
     AxisInfo xAxis;             // column axis (first  AXIS_DESCR)
     AxisInfo yAxis;             // row    axis (second AXIS_DESCR)
     uint32_t mapDataOffset = 0; // bytes to skip past inline axis data (STD_AXIS)

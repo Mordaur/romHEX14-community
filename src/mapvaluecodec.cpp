@@ -75,6 +75,18 @@ bool isScaled(const MapInfo &map)
 // denominator or zero linear factor is not a writable physical-to-raw map.
 bool physicalToRaw(double physical, const MapInfo &map, double *raw)
 {
+    // WinOLS bOriginal (+0x109): factor=1, offset=0.  For reciprocal maps
+    // only factor/offset are reset — preOffset keeps participating, so the
+    // identity form is raw = 1/phys - preOffset.
+    if (map.ignoreScaling) {
+        if (map.scaling.type == CompuMethod::Type::RationalFunction) {
+            if (physical == 0.0) { *raw = 0.0; return true; }
+            *raw = 1.0 / physical + map.scaling.rfB; // rfB == -preOffset
+            return true;
+        }
+        *raw = physical;
+        return true;
+    }
     if (!isScaled(map)) {
         *raw = physical;
         return true;
@@ -104,6 +116,18 @@ bool physicalToRaw(double physical, const MapInfo &map, double *raw)
 
 bool rawToPhysical(double raw, const MapInfo &map, double *physical)
 {
+    // WinOLS bOriginal (+0x109): identity factor/offset; reciprocal keeps
+    // preOffset, yielding phys = 1/(raw + preOffset).
+    if (map.ignoreScaling) {
+        if (map.scaling.type == CompuMethod::Type::RationalFunction) {
+            const double pre = -map.scaling.rfB; // rfB == -preOffset
+            if (raw + pre == 0.0) return false;
+            *physical = 1.0 / (raw + pre);
+            return true;
+        }
+        *physical = raw;
+        return true;
+    }
     if (!isScaled(map)) {
         *physical = raw;
         return true;

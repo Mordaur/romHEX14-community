@@ -124,6 +124,43 @@ static void testRomValueWidths()
           "8-byte read beyond the buffer returns 0");
 }
 
+static void testIgnoreScaling()
+{
+    qDebug() << "\n=== WinOLS bOriginal (identity scaling) ===";
+    MapInfo m = makeMap(1, 1, 1);
+    m.hasScaling = true;
+    m.scaling.type = CompuMethod::Type::Linear;
+    m.scaling.linA = 2.0;
+    m.scaling.linB = 5.0;
+    m.ignoreScaling = true;
+    const QByteArray data("\x03", 1);
+    const CodecResult dec = MapValueCodec::decode(data, 0, m, ByteOrder::BigEndian);
+    CHECK(dec.status == CodecStatus::Ok && dec.physicalValue == 3.0,
+          "bOriginal shows the raw value (3, not 11)");
+    const CodecResult enc = MapValueCodec::physicalToBytes(3.0, m, ByteOrder::BigEndian);
+    CHECK(enc.status == CodecStatus::Ok && enc.rawBytes == QByteArray("\x03", 1),
+          "bOriginal writes the raw value unchanged");
+
+    // Reciprocal identity keeps preOffset: phys = 1/(raw + 4).
+    MapInfo r = makeMap(1, 1, 1);
+    r.hasScaling = true;
+    r.ignoreScaling = true;
+    r.scaling.type = CompuMethod::Type::RationalFunction;
+    r.scaling.rfA = 0.0;
+    r.scaling.rfD = 0.0;
+    r.scaling.rfE = 1.0;
+    r.scaling.rfB = -4.0;   // -preOffset
+    r.scaling.rfC = 1.0;    // preOffset*offset + factor, factor 1 / offset 0
+    r.scaling.rfF = 0.0;
+    const QByteArray zero("\x00", 1);
+    const CodecResult rdec = MapValueCodec::decode(zero, 0, r, ByteOrder::BigEndian);
+    CHECK(rdec.status == CodecStatus::Ok && rdec.physicalValue == 0.25,
+          "bOriginal reciprocal keeps preOffset (0 -> 1/4)");
+    const CodecResult renc = MapValueCodec::physicalToBytes(0.25, r, ByteOrder::BigEndian);
+    CHECK(renc.status == CodecStatus::Ok && renc.rawBytes == zero,
+          "bOriginal reciprocal inverse maps 1/4 back to 0");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -131,6 +168,7 @@ int main(int argc, char **argv)
     testTypedDecode();
     testBitWriteRefused();
     testRomValueWidths();
+    testIgnoreScaling();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }

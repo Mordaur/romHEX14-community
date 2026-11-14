@@ -891,6 +891,7 @@ QVector<MapInfo> parseMapObjects(
         map.id = technicalId.text;
         map.markerPos = int(markerByte);   // WinOLS +0x1A0 `marker` byte
         map.mapLink = mapLink;             // WinOLS +0x90 linked-map selector
+        map.ignoreScaling = bOriginal;     // WinOLS +0x109 identity scaling
         map.skipBytes = qMax(0, skipBytes);
         map.lineSkipBytes = qMax(0, lineSkipBytes);
         map.bitsPerRow = qMax(1, bitsPerRow);
@@ -1252,6 +1253,7 @@ QVector<MapInfo> parseMapObjects292(
         map.id = technicalId.text;
         map.markerPos = int(markerByte292);  // WinOLS +0x1A0 `marker` byte
         map.mapLink = mapLink292;            // WinOLS +0x90 linked-map selector
+        map.ignoreScaling = bOriginal;       // WinOLS +0x109 identity scaling
         map.bitsPerRow = bitsPerRow292;      // WinOLS +0x17C
         map.description = !ignored.text.isEmpty() ? ignored.text
                           : ((propertyName.text != displayName.text) ? propertyName.text : QString());
