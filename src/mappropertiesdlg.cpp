@@ -91,6 +91,8 @@ static QComboBox *dataOrgCombo()
     c->addItem("16 Bit (HiLo)",    -16);
     c->addItem("32 Bit (LoHi)",     32);
     c->addItem("32 Bit (HiLo)",    -32);
+    c->addItem("64 Bit (LoHi)",     64);
+    c->addItem("64 Bit (HiLo)",    -64);
     return c;
 }
 
@@ -112,6 +114,8 @@ static QPair<int,ByteOrder> fromDataOrg(QComboBox *c)
     if (code == -16) return {2, ByteOrder::BigEndian};
     if (code ==  32) return {4, ByteOrder::LittleEndian};
     if (code == -32) return {4, ByteOrder::BigEndian};
+    if (code ==  64) return {8, ByteOrder::LittleEndian};
+    if (code == -64) return {8, ByteOrder::BigEndian};
     return {2, ByteOrder::LittleEndian};
 }
 
