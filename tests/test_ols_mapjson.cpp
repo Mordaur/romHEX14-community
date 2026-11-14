@@ -178,6 +178,43 @@ static void testRoundTrip()
               == "-273.128693", "dot-decimal export variant");
 }
 
+static void testReciprocalWithOffset()
+{
+    qDebug() << "\n=== reciprocal with non-zero offset ===";
+    MapInfo m;
+    m.name = "recip-offset";
+    m.type = "MAP";
+    m.address = 0x100;
+    m.dimensions = {1, 1};
+    m.dataSize = 2;
+    m.dataSigned = false;
+    m.hasScaling = true;
+    // WinOLS: phys = 2/(raw + 3) + 5  ->  rfB=-pre, rfC=pre*off+factor,
+    // rfE=1, rfF=-offset.
+    m.scaling.type = CompuMethod::Type::RationalFunction;
+    m.scaling.rfA = 0; m.scaling.rfB = -3; m.scaling.rfC = 3 * 5 + 2;
+    m.scaling.rfD = 0; m.scaling.rfE = 1;  m.scaling.rfF = -5;
+
+    olsjson::ExportOptions opt;
+    opt.decimalComma = false;
+    const QByteArray out = olsjson::exportToJson({m}, opt);
+    const QJsonObject o = QJsonDocument::fromJson(out)
+                              .object().value("maps").toArray().first().toObject();
+    CHECK(o.value("bReciprocal").toString() == "1", "reciprocal flag exported");
+    CHECK(o.value("Fieldvalues.Factor").toString() == "2.000000", "factor = 2");
+    CHECK(o.value("Fieldvalues.Offset").toString() == "5.000000", "offset = 5");
+    CHECK(o.value("PreOffset").toString() == "3.000000", "preOffset = 3");
+
+    const auto res = olsjson::importFromJson(out);
+    CHECK(res.error.isEmpty() && res.maps.size() == 1, "re-import ok");
+    if (res.maps.size() == 1) {
+        CHECK(near(res.maps[0].scaling.toPhysical(1.0), 2.0 / 4.0 + 5.0),
+              "phys(1) = 2/(1+3)+5");
+        CHECK(near(res.maps[0].scaling.toRaw(5.5), 1.0),
+              "inverse maps 5.5 back to raw 1");
+    }
+}
+
 static void testErrors()
 {
     qDebug() << "\n=== OLS JSON error handling ===";
@@ -314,6 +351,7 @@ int main(int argc, char **argv)
     testSniff();
     testSynthetic();
     testRoundTrip();
+    testReciprocalWithOffset();
     testErrors();
     testUnitWithoutScaling();
     testWinOlsParityPrimitives();

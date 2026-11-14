@@ -128,11 +128,12 @@ QString dataOrgName(int size, bool bigEndian, uint32_t dataType)
 // Build a CompuMethod from OLS Factor / Offset / bReciprocal / Unit / Precision.
 //   plain:      phys = raw * factor + offset
 //   reciprocal: phys = 1 / (raw * factor + offset)
-// The reciprocal form maps onto CompuMethod::RationalFunction with A2L
-// physical->raw coefficients (a,b,c,d,e,f) = (0, -offset, 1, 0, factor, 0).
+// When a PreOffset key is present the JSON carries WinOLS' native reciprocal
+// form instead: phys = factor / (raw + preOffset) + offset.
 void fillScaling(CompuMethod &cm, bool &hasScaling,
                  double factor, double offset, bool reciprocal,
-                 const QString &unit, int precision)
+                 const QString &unit, int precision,
+                 double preOffset = 0.0, bool hasPreOffset = false)
 {
     cm.unit = unit.trimmed();
     if (cm.unit == QLatin1String("-") || cm.unit == QLatin1String("--"))
@@ -140,8 +141,15 @@ void fillScaling(CompuMethod &cm, bool &hasScaling,
     cm.format = QStringLiteral("%.") + QString::number(qBound(0, precision, 9)) + QLatin1Char('f');
     if (reciprocal) {
         cm.type = CompuMethod::Type::RationalFunction;
-        cm.rfA = 0; cm.rfB = -offset; cm.rfC = 1;
-        cm.rfD = 0; cm.rfE = factor;  cm.rfF = 0;
+        if (hasPreOffset) {
+            // WinOLS form: phys = factor/(raw + preOffset) + offset.
+            cm.rfA = 0; cm.rfB = -preOffset;
+            cm.rfC = preOffset * offset + factor;
+            cm.rfD = 0; cm.rfE = 1; cm.rfF = -offset;
+        } else {
+            cm.rfA = 0; cm.rfB = -offset; cm.rfC = 1;
+            cm.rfD = 0; cm.rfE = factor;  cm.rfF = 0;
+        }
         hasScaling = true;
         return;
     }
@@ -152,17 +160,31 @@ void fillScaling(CompuMethod &cm, bool &hasScaling,
 }
 
 // Inverse of fillScaling: factor / offset / reciprocal from a CompuMethod.
+// WinOLS reciprocals with a non-zero outer offset cannot be expressed as
+// 1/(raw*a+b); those are exported with an explicit PreOffset key so the
+// round-trip stays exact.
 void scalingToOls(const CompuMethod &cm, bool hasScaling,
-                  double *factor, double *offset, bool *reciprocal)
+                  double *factor, double *offset, bool *reciprocal,
+                  double *preOffset, bool *hasPreOffset)
 {
     *factor = 1.0; *offset = 0.0; *reciprocal = false;
+    *preOffset = 0.0; *hasPreOffset = false;
     if (!hasScaling) return;
     switch (cm.type) {
     case CompuMethod::Type::Linear:
         *factor = cm.linA; *offset = cm.linB;
         break;
     case CompuMethod::Type::RationalFunction:
-        if (cm.rfA == 0.0 && cm.rfD == 0.0 && cm.rfF == 0.0 && cm.rfC != 0.0 && cm.rfE != 0.0) {
+        if (cm.rfA == 0.0 && cm.rfD == 0.0 && cm.rfE == 1.0 && cm.rfF != 0.0) {
+            // WinOLS form: raw = (rfB*phys + rfC)/(phys + rfF)... solve for
+            // phys = factor/(raw + preOffset) + offset:
+            //   preOffset = -rfB, offset = -rfF, factor = rfC - rfB*rfF
+            *reciprocal = true;
+            *preOffset = -cm.rfB;
+            *offset = -cm.rfF;
+            *factor = cm.rfC - cm.rfB * cm.rfF;
+            *hasPreOffset = true;
+        } else if (cm.rfA == 0.0 && cm.rfD == 0.0 && cm.rfF == 0.0 && cm.rfC != 0.0 && cm.rfE != 0.0) {
             // raw = (b*phys + c) / (e*phys)  ->  phys = c / (e*raw - b)
             //     = 1 / ((e/c)*raw - b/c)
             *reciprocal = true;
@@ -246,13 +268,15 @@ void importAxis(const QJsonObject &o, const QString &prefix, int count,
     if (!idName.isEmpty())              ax.inputName = idName;
     else if (!name.isEmpty() && name != values) ax.inputName = name;
 
-    bool okF = false, okO = false;
+    bool okF = false, okO = false, okP = false;
     const double factor = parseDecimal(str("Factor"), &okF);
     const double offset = parseDecimal(str("Offset"), &okO);
+    const double preOffset = parseDecimal(str("PreOffset"), &okP);
     const int    prec   = parseInt(str("Precision"), 2);
     fillScaling(ax.scaling, ax.hasScaling,
                 okF ? factor : 1.0, okO ? offset : 0.0,
-                parseBool(str("bReciprocal")), str("Unit"), prec);
+                parseBool(str("bReciprocal")), str("Unit"), prec,
+                okP ? preOffset : 0.0, okP);
 
     bool okA = false;
     const uint32_t addr = parseAddress(str("DataAddr"), &okA);
@@ -286,8 +310,9 @@ void exportAxis(QJsonObject &o, const QString &prefix, const AxisInfo &ax,
 {
     auto put = [&](const char *key, const QString &v) { o.insert(prefix + QLatin1String(key), v); };
 
-    double factor, offset; bool reciprocal;
-    scalingToOls(ax.scaling, ax.hasScaling, &factor, &offset, &reciprocal);
+    double factor, offset, preOffset; bool reciprocal, hasPreOffset;
+    scalingToOls(ax.scaling, ax.hasScaling, &factor, &offset, &reciprocal,
+                 &preOffset, &hasPreOffset);
     const int prec = precisionFor(ax.scaling, ax.hasScaling, relevant ? 2 : 0);
     const bool inRom = relevant && ax.hasPtsAddress && ax.ptsAddress != 0;
 
@@ -305,6 +330,8 @@ void exportAxis(QJsonObject &o, const QString &prefix, const AxisInfo &ax,
     put("Unit",          unit);
     put("bBackwards",    ax.reverse ? QStringLiteral("1") : QStringLiteral("0"));
     put("bReciprocal",   reciprocal ? QStringLiteral("1") : QStringLiteral("0"));
+    if (hasPreOffset)
+        put("PreOffset", formatDecimal(preOffset, 6, opt.decimalComma));
 
     if (inRom) {
         const ByteOrder bo = axisByteOrder(ax, opt.projectByteOrder);
@@ -429,13 +456,15 @@ ImportResult importFromJson(const QByteArray &json)
         m.length        = cols * rows * m.dataSize;
 
         // Scaling
-        bool okF = false, okO = false;
+        bool okF = false, okO = false, okP = false;
         const double factor = parseDecimal(str("Fieldvalues.Factor"), &okF);
         const double offset = parseDecimal(str("Fieldvalues.Offset"), &okO);
+        const double preOffset = parseDecimal(str("PreOffset"), &okP);
         fillScaling(m.scaling, m.hasScaling,
                     okF ? factor : 1.0, okO ? offset : 0.0,
                     parseBool(str("bReciprocal")), str("Fieldvalues.Unit"),
-                     parseInt(str("Precision"), 2));
+                     parseInt(str("Precision"), 2),
+                     okP ? preOffset : 0.0, okP);
         m.viewDifference = parseBool(str("bDelta"));
         m.viewPercent = parseBool(str("bPercent")) || parseBool(str("bProzent"));
         m.viewOriginalValues = parseBool(str("bOriginal"))
@@ -483,8 +512,9 @@ QByteArray exportToJson(const QVector<MapInfo> &maps, const ExportOptions &opt)
         else
             type = QStringLiteral("eZweidim");
 
-        double factor, offset; bool reciprocal;
-        scalingToOls(m.scaling, m.hasScaling, &factor, &offset, &reciprocal);
+        double factor, offset, preOffset; bool reciprocal, hasPreOffset;
+        scalingToOls(m.scaling, m.hasScaling, &factor, &offset, &reciprocal,
+                     &preOffset, &hasPreOffset);
         const int prec = precisionFor(m.scaling, m.hasScaling, 2);
         const ByteOrder bo = cellByteOrder(m, opt.projectByteOrder);
 
@@ -498,6 +528,8 @@ QByteArray exportToJson(const QVector<MapInfo> &maps, const ExportOptions &opt)
         o.insert(QLatin1String("Fieldvalues.Factor"),   formatDecimal(factor, 6, opt.decimalComma));
         o.insert(QLatin1String("Fieldvalues.Name"),     QString());
         o.insert(QLatin1String("Fieldvalues.Offset"),   formatDecimal(offset, 6, opt.decimalComma));
+        if (hasPreOffset)
+            o.insert(QLatin1String("PreOffset"),        formatDecimal(preOffset, 6, opt.decimalComma));
         o.insert(QLatin1String("Fieldvalues.StartAddr"), formatAddress(m.cellDataStart()));
         o.insert(QLatin1String("Fieldvalues.Unit"),     m.scaling.unit);
         o.insert(QLatin1String("FolderName"),           m.folderPath);
