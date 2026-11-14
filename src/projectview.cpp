@@ -432,38 +432,22 @@ void ProjectView::rebuildVersionCombo()
     if (!m_project) return;
     m_versionCombo->blockSignals(true);
     m_versionCombo->clear();
-    for (const auto &v : m_project->versions)
-        m_versionCombo->addItem(
-            QString("%1  (%2)").arg(v.name)
-                .arg(v.created.toString("yyyy-MM-dd HH:mm")));
-    m_versionCombo->addItem(tr("★  Current (working)"));
-    m_versionCombo->setCurrentIndex(m_versionCombo->count() - 1);
+    for (int i = 0; i < m_project->versions.size(); ++i) {
+        const auto &v = m_project->versions[i];
+        QString label = v.name;
+        if (i == m_project->originalVersionIndex()) label += QStringLiteral("  ★");
+        m_versionCombo->addItem(label, i);
+    }
+    m_versionCombo->setCurrentIndex(m_project->activeVersionIndex());
     m_versionCombo->blockSignals(false);
 }
 
 void ProjectView::onVersionChanged(int index)
 {
-    if (!m_project) return;
-    if (index < 0 || index >= m_project->versions.size()) return;
-
-    QMessageBox mb(this);
-    mb.setWindowTitle(tr("Restore Version"));
-    mb.setIcon(QMessageBox::Warning);
-    mb.setText(tr("Restore snapshot <b>%1</b>?")
-                   .arg(m_project->versions[index].name));
-    mb.setInformativeText(tr("Unsaved changes to the current ROM will be lost."));
-    auto *btnRestore = mb.addButton(tr("Discard && Restore"), QMessageBox::DestructiveRole);
-    mb.addButton(QMessageBox::Cancel);
-    mb.setDefaultButton(qobject_cast<QPushButton *>(mb.button(QMessageBox::Cancel)));
-    mb.exec();
-
-    if (mb.clickedButton() != btnRestore) {
-        m_versionCombo->blockSignals(true);
-        m_versionCombo->setCurrentIndex(m_versionCombo->count() - 1);
-        m_versionCombo->blockSignals(false);
-        return;
-    }
-    m_project->restoreVersion(index);
+    if (!m_project || index < 0 || index >= m_project->versions.size()) return;
+    // WinOLS "Open version": switch the editable buffer, no destructive
+    // restore and no confirmation dialog.
+    m_project->setActiveVersion(index);
 }
 
 void ProjectView::onAddVersion()
@@ -471,8 +455,8 @@ void ProjectView::onAddVersion()
     if (!m_project) return;
     bool ok;
     QString name = QInputDialog::getText(
-        this, tr("Save Version"),
-        tr("Enter a name for this snapshot:"),
+        this, tr("New Version"),
+        tr("Enter a name for the new version:"),
         QLineEdit::Normal,
         QString("v%1").arg(m_project->versions.size() + 1),
         &ok);

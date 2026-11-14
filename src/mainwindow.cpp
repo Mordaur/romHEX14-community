@@ -2478,7 +2478,7 @@ void MainWindow::buildActions()
     // WinOLS Project pair (both routed to the same actImportOlsProject
     // slot anyway). Toolbar OLS button + Project menu both point here.
     m_actImportOLS = new QAction(tr("Import OLS…"), this);
-    m_actAddVersion = new QAction(tr("Save Version Snapshot…"), this);
+    m_actAddVersion = new QAction(tr("New Version (Duplicate)…"), this);
     m_actExport        = new QAction(tr("Export ROM…"),            this);
     m_actExportOLS  = new QAction(tr("Export WinOLS Project (.ols)…"), this);
 
@@ -2506,7 +2506,7 @@ void MainWindow::buildActions()
     m_actCorrectChecksum->setToolTip(tr("Recalculate and write the correct ROM checksum"));
     m_actOBDUnlock->setToolTip(tr("Apply the MG1 / MEVD17.2.G OBD unlock patch to the ROM"));
     m_actLinkRom->setToolTip(tr("Link another ROM file to this project and auto-locate all maps"));
-    m_actImportLinkedVer->setToolTip(tr("Import a ROM file as a new version snapshot of this project"));
+    m_actImportLinkedVer->setToolTip(tr("Import a ROM file as a new editable version of this project"));
     m_actCompareRoms->setToolTip(tr("Compare current ROM against a linked ROM or saved version"));
     m_actImportMapPack->setToolTip(tr("Import a .rxpack map pack and apply selected maps to the current ROM"));
     m_actImportCsvList->setToolTip(tr("Import a CSV map list (Address;Name;Size) and add the map definitions to the project"));
@@ -3190,6 +3190,79 @@ void MainWindow::retranslateUi()
     m_menuProject->addSeparator();
     m_menuProject->addAction(m_actLinkRom);
     m_menuProject->addAction(m_actImportLinkedVer);
+    m_menuProject->addAction(tr("Duplicate Version…"), this, [this]() {
+        Project *p = activeProject();
+        if (!p || p->versions.isEmpty()) return;
+        const int idx = p->activeVersionIndex();
+        bool ok = false;
+        const QString def = (idx >= 0 && idx < p->versions.size()
+                                 ? p->versions[idx].name : p->name)
+                            + tr(" copy");
+        const QString name = QInputDialog::getText(this, tr("Duplicate Version"),
+            tr("Name for the new version:"), QLineEdit::Normal, def, &ok);
+        if (ok && !name.trimmed().isEmpty()) {
+            if (idx < 0) p->snapshotVersion(name.trimmed());
+            else         p->duplicateVersion(idx, name.trimmed());
+        }
+    });
+    m_menuProject->addAction(tr("Delete Version…"), this, [this]() {
+        Project *p = activeProject();
+        if (!p) return;
+        if (p->versions.size() <= 1) {
+            QMessageBox::information(this, tr("Delete Version"),
+                tr("At least one version must remain in the project."));
+            return;
+        }
+        QStringList names;
+        for (int i = 0; i < p->versions.size(); ++i)
+            names << tr("%1 — #%2").arg(p->versions[i].name).arg(i + 1);
+        bool ok = false;
+        const QString chosen = QInputDialog::getItem(this, tr("Delete Version"),
+            tr("Version to delete:"), names,
+            qMax(0, p->activeVersionIndex()), false, &ok);
+        if (!ok) return;
+        const int idx = names.indexOf(chosen);
+        if (idx < 0) return;
+        if (QMessageBox::question(this, tr("Delete Version"),
+                tr("Delete version \"%1\"?").arg(p->versions[idx].name),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
+        p->deleteVersion(idx);
+    });
+    m_menuProject->addAction(tr("Set Version as Original…"), this, [this]() {
+        Project *p = activeProject();
+        if (!p || p->versions.isEmpty()) return;
+        QStringList names;
+        for (int i = 0; i < p->versions.size(); ++i)
+            names << tr("%1 — #%2").arg(p->versions[i].name).arg(i + 1);
+        bool ok = false;
+        const QString chosen = QInputDialog::getItem(this, tr("Set as Original"),
+            tr("Version whose data becomes the original:"), names,
+            qMax(0, p->activeVersionIndex()), false, &ok);
+        if (!ok) return;
+        const int idx = names.indexOf(chosen);
+        if (idx >= 0) p->setOriginalVersion(idx);
+    });
+    m_menuProject->addAction(tr("Swap Versions…"), this, [this]() {
+        Project *p = activeProject();
+        if (!p || p->versions.size() < 2) return;
+        QStringList names;
+        for (int i = 0; i < p->versions.size(); ++i)
+            names << tr("%1 — #%2").arg(p->versions[i].name).arg(i + 1);
+        bool ok = false;
+        const QString first = QInputDialog::getItem(this, tr("Swap Versions"),
+            tr("First version:"), names,
+            qMax(0, p->activeVersionIndex()), false, &ok);
+        if (!ok) return;
+        const int a = names.indexOf(first);
+        QStringList rest = names;
+        const QString second = QInputDialog::getItem(this, tr("Swap Versions"),
+            tr("Second version:"), rest,
+            a == 0 ? 1 : 0, false, &ok);
+        if (!ok) return;
+        const int b = names.indexOf(second);
+        if (a >= 0 && b >= 0 && a != b) p->swapVersions(a, b);
+    });
     m_menuProject->addAction(m_actCompareRoms);
     m_menuProject->addAction(m_actCompareHex);
     m_menuProject->addSeparator();
@@ -4194,6 +4267,10 @@ void MainWindow::loadROMIntoProject(Project *project, const QString &romPath)
     // m_autoMaps handling. First run shows an opt-out wizard.
     runMapAutoDetectOnImport(project);
 
+    // Promote the loaded ROM into a first-class version so the project is
+    // immediately usable with the WinOLS-style version workflow.
+    project->finalizeVersionModel();
+
     emit project->dataChanged();
 }
 
@@ -5066,7 +5143,7 @@ void MainWindow::actImportOlsProject()
     refreshProjectTree();
 
     const int totalMaps = primary ? primary->maps.size() : 0;
-    const int extraVersions = primary ? primary->versions.size() : 0;
+    const int extraVersions = primary ? qMax(0, primary->versions.size() - 1) : 0;
     if (extraVersions > 0) {
         statusBar()->showMessage(
             tr("Imported WinOLS project: %1 — %2 maps, %3 extra version(s)")
@@ -6610,7 +6687,10 @@ void MainWindow::refreshProjectTreeNow()
             for (int vi = 0; vi < project->versions.size(); ++vi) {
                 const auto &v = project->versions[vi];
                 auto *vItem = new QTreeWidgetItem(versItem);
-                vItem->setText(0, v.name + "  "
+                QString marker;
+                if (vi == project->activeVersionIndex())  marker += QStringLiteral("● ");
+                if (vi == project->originalVersionIndex()) marker += QStringLiteral("★ ");
+                vItem->setText(0, marker + v.name + "  "
                     + v.created.toString("dd/MM/yy HH:mm"));
                 vItem->setFont(0, leafFont);
                 vItem->setForeground(0, QColor("" + AppConfig::instance().colors.uiTextDim.name() + ""));
@@ -9560,25 +9640,10 @@ void MainWindow::actImportLinkedVersion()
         QFileInfo(path).baseName(), &ok);
     if (!ok || name.trimmed().isEmpty()) return;
 
-    ProjectVersion v;
-    v.name    = name.trimmed();
-    v.created = QDateTime::currentDateTime();
-    v.data    = data;
-    proj->versions.append(v);
-    const int newIdx = proj->versions.size() - 1;
-    proj->modified = true;
-    emit proj->versionsChanged();
-
-    // Also open the imported version as its own sibling project window, so it
-    // is a first-class, comparable entity — visible in the tree and usable in
-    // the Differences panel (which compares open projects, not in-project
-    // version snapshots).  This mirrors how a multi-version .ols opens each
-    // version in its own window.  The snapshot stays in the parent's Version
-    // dropdown for quick restore.
-    onCloneVersionRequested(proj, newIdx);
+    if (!proj->addVersionFromData(name.trimmed(), data)) return;
 
     statusBar()->showMessage(tr("Version '%1' imported from %2  (%3 bytes).")
-        .arg(v.name).arg(QFileInfo(path).fileName()).arg(data.size()));
+        .arg(name.trimmed()).arg(QFileInfo(path).fileName()).arg(data.size()));
 }
 
 void MainWindow::actCompareRoms()
@@ -9603,10 +9668,11 @@ void MainWindow::actCompareRoms()
         roms   << lr.data;
         offsetMaps << lr.mapOffsets;
     }
-    for (const auto &v : proj->versions) {
+    for (int i = 0; i < proj->versions.size(); ++i) {
+        const auto &v = proj->versions[i];
         labels << tr("[Version] %1  (%2)").arg(v.name)
                     .arg(v.created.toString("yyyy-MM-dd HH:mm"));
-        roms   << v.data;
+        roms   << proj->versionData(i);
         offsetMaps << QMap<QString, uint32_t>{};  // same offsets as current
     }
 
