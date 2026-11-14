@@ -340,7 +340,12 @@ CodecResult MapValueCodec::rawToBytes(double raw, const MapInfo &map,
         }
     } else {
         const int bits = width * 8;
-        const double rounded = std::round(raw);
+        // WinOLS quantises integers with an epsilon nudge toward the value's
+        // sign, then C-truncates toward zero (FUN_7ff6e25e8a14):
+        //   trunc(v + 0.01) for v >= 0, trunc(v - 0.01) otherwise.
+        // This is deliberately not round-to-nearest: 1.5 -> 1, -1.5 -> -1.
+        const double nudged = raw >= 0.0 ? raw + 0.01 : raw - 0.01;
+        const double rounded = std::trunc(nudged);
         if (map.dataSigned) {
             const double minimum = -std::ldexp(1.0, bits - 1);
             const double maximumExclusive = std::ldexp(1.0, bits - 1);
@@ -448,20 +453,25 @@ QString MapValueCodec::formatPhysical(const CodecResult &value, const MapInfo &m
     if (std::isnan(value.physicalValue)) return QStringLiteral("NaN");
     if (std::isinf(value.physicalValue))
         return value.physicalValue < 0.0 ? QStringLiteral("-Inf") : QStringLiteral("+Inf");
+    double phys = value.physicalValue;
+    if (phys == 0.0) phys = 0.0;   // normalise -0
     // Bit cells are single bits: display as integers, never via the factor
     // heuristic (a 1x1 map's factor is a bit selector, not a scale).
     if (map.cellDataType == 8 || map.cellDataType == 9)
-        return QString::number(qint64(std::llround(value.physicalValue)));
+        return QString::number(qint64(std::llround(phys)));
     // WinOLS Radix (+0xa4): 16/2 render the (truncated) integer in hex/binary,
     // signed when the map is signed; 10 keeps decimal (+ precision).
     if (map.displayRadix == 16 || map.displayRadix == 2) {
-        const qint64 i = static_cast<qint64>(value.physicalValue);
+        const qint64 i = static_cast<qint64>(phys);
         if (map.dataSigned)
             return QString::number(i, map.displayRadix).toUpper();
         return QString::number(static_cast<quint64>(i), map.displayRadix).toUpper();
     }
-    return isScaled(map) ? map.scaling.formatValue(value.physicalValue)
-                         : QString::number(value.physicalValue, 'g', 10);
+    // Explicit precision wins. Without one, WinOLS uses "float -> 2 decimals,
+    // integer -> 0" (FUN_7ff6e2428654), not a factor-derived heuristic.
+    if (isScaled(map) && !map.scaling.format.isEmpty())
+        return map.scaling.formatValue(phys);
+    return QString::number(phys, 'f', isFloatingPoint(map) ? 2 : 0);
 }
 
 QString MapValueCodec::formatRaw(const CodecResult &value, const MapInfo &map,

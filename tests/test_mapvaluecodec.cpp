@@ -216,6 +216,29 @@ static void testMapLinks()
           "unlinked map is neutral");
 }
 
+static void testWriteRounding()
+{
+    qDebug() << "\n=== WinOLS write quantisation ===";
+    MapInfo m = makeMap(1, 1, 1);   // u8
+    auto rawByte = [&](double raw) -> int {
+        const CodecResult r = MapValueCodec::rawToBytes(raw, m, ByteOrder::BigEndian);
+        return r.rawBytes.isEmpty() ? -1 : int(quint8(r.rawBytes.at(0)));
+    };
+    CHECK(rawByte(1.5) == 1, "1.5 truncates to 1 (not round-to-nearest)");
+    CHECK(rawByte(1.99) == 2, "1.99 nudges to 2");
+    CHECK(rawByte(1.004) == 1, "1.004 stays 1");
+    CHECK(rawByte(0.5) == 0, "0.5 truncates to 0");
+
+    MapInfo s = makeMap(1, 1, 1);
+    s.dataSigned = true;
+    auto signedByte = [&](double raw) -> int {
+        const CodecResult r = MapValueCodec::rawToBytes(raw, s, ByteOrder::BigEndian);
+        return r.rawBytes.isEmpty() ? 0 : int(qint8(r.rawBytes.at(0)));
+    };
+    CHECK(signedByte(-1.5) == -1, "-1.5 truncates to -1");
+    CHECK(signedByte(-1.99) == -2, "-1.99 nudges to -2");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -226,6 +249,7 @@ int main(int argc, char **argv)
     testIgnoreScaling();
     testParsePhysicalText();
     testMapLinks();
+    testWriteRounding();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }
