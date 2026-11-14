@@ -1502,7 +1502,9 @@ void MapEditorView::buildTable()
         } else if (ax.hasPtsAddress) {
             uint32_t off = ax.ptsAddress + uint32_t(i) * ax.ptsDataSize;
             if (off + ax.ptsDataSize <= uint32_t(dlen)) {
-                rv = readRomValueAsDouble(raw, dlen, off, ax.ptsDataSize, axisByteOrder(ax, m_byteOrder), ax.ptsSigned);
+                rv = readTypedRomValue(raw, dlen, off, ax.ptsDataSize,
+                                       axisByteOrder(ax, m_byteOrder), ax.ptsSigned,
+                                       ax.ptsDataType);
                 have = true;
             }
         }

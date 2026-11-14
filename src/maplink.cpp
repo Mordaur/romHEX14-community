@@ -23,10 +23,10 @@ double axisValue(const AxisInfo &ax, const QByteArray &data,
     } else if (ax.hasPtsAddress && i < ax.ptsCount) {
         const int offset = int(ax.ptsAddress) + i * qMax(1, ax.ptsDataSize);
         if (offset >= 0 && offset + qMax(1, ax.ptsDataSize) <= data.size()) {
-            raw = readRomValueAsDouble(
+            raw = readTypedRomValue(
                 reinterpret_cast<const uint8_t *>(data.constData()), data.size(),
                 uint32_t(offset), ax.ptsDataSize,
-                axisByteOrder(ax, projectByteOrder), ax.ptsSigned);
+                axisByteOrder(ax, projectByteOrder), ax.ptsSigned, ax.ptsDataType);
             have = true;
         }
     }

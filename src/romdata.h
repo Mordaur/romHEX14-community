@@ -10,6 +10,7 @@
 #include <QColor>
 #include <QMetaType>
 #include <cmath>
+#include <cstring>
 #include <QString>
 #include <QVector>
 #include <QSet>
@@ -369,6 +370,38 @@ inline double readRomValueAsDouble(const uint8_t *data, int dataLen, uint32_t of
     }
     uint32_t raw = readRomValue(data, dataLen, offset, cellSize, bo);
     return signExtendRaw(raw, cellSize, isSigned);
+}
+
+// True for the OLS float cell codes (6/7 float32 BE/LE, 12/13 float64 BE/LE).
+inline bool isFloatDataType(uint32_t dataType) {
+    return dataType == 6 || dataType == 7 || dataType == 12 || dataType == 13;
+}
+
+// Read an axis/cell value honouring both integer widths and IEEE floats.
+inline double readTypedRomValue(const uint8_t *data, int dataLen, uint32_t offset,
+                                int cellSize, ByteOrder bo, bool isSigned,
+                                uint32_t dataType) {
+    if (isFloatDataType(dataType)) {
+        if (cellSize == 4) {
+            const uint32_t bits = readRomValue(data, dataLen, offset, 4, bo);
+            float f = 0.0f;
+            std::memcpy(&f, &bits, sizeof(f));
+            return double(f);
+        }
+        if (cellSize == 8) {
+            if (!data || qint64(offset) + 8 > dataLen) return 0.0;
+            quint64 bits = 0;
+            if (bo == ByteOrder::BigEndian) {
+                for (int i = 0; i < 8; ++i) bits = (bits << 8) | data[offset + i];
+            } else {
+                for (int i = 7; i >= 0; --i) bits = (bits << 8) | data[offset + i];
+            }
+            double d = 0.0;
+            std::memcpy(&d, &bits, sizeof(d));
+            return d;
+        }
+    }
+    return readRomValueAsDouble(data, dataLen, offset, cellSize, bo, isSigned);
 }
 
 inline void writeRomValue(uint8_t *data, int dataLen, uint32_t offset, int cellSize, ByteOrder bo, uint32_t val) {
