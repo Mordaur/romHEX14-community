@@ -239,6 +239,27 @@ static void testWriteRounding()
     CHECK(signedByte(-1.99) == -2, "-1.99 nudges to -2");
 }
 
+static void testStrideAddressing()
+{
+    qDebug() << "\n=== SkipBytes / LineSkipBytes addressing ===";
+    MapInfo m = makeMap(1, 2, 2);
+    m.dataSize = 1;
+    m.skipBytes = 1;        // one filler byte per cell
+    m.lineSkipBytes = 2;    // two filler bytes per row
+    CHECK(m.cellStride() == 2 && m.rowStride() == 6, "strides derived from wire fields");
+    CHECK(m.cellOffset(0, 0) == 0 && m.cellOffset(0, 1) == 2, "row 0 cells");
+    CHECK(m.cellOffset(1, 0) == 6 && m.cellOffset(1, 1) == 8, "row 1 adds rowStride");
+    QByteArray data(16, '\0');
+    data[0] = char(11);
+    data[2] = char(22);
+    data[6] = char(33);
+    data[8] = char(44);
+    CHECK(MapValueCodec::decode(data, m.cellOffset(0, 1), m, ByteOrder::BigEndian)
+              .physicalValue == 22.0, "decode honours the stride");
+    CHECK(MapValueCodec::decode(data, m.cellOffset(1, 0), m, ByteOrder::BigEndian)
+              .physicalValue == 33.0, "decode honours the row stride");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -250,6 +271,7 @@ int main(int argc, char **argv)
     testParsePhysicalText();
     testMapLinks();
     testWriteRounding();
+    testStrideAddressing();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }

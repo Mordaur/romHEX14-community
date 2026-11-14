@@ -2147,14 +2147,16 @@ bool MapEditorView::isVisualCell(int row, int col) const
 
 uint32_t MapEditorView::visualCellOffset(int row, int col) const
 {
-    const int index = storageIndexFor(row, col);
-    if (index < 0) return std::numeric_limits<uint32_t>::max();
-    return m_map.cellDataStart() + uint32_t(index) * uint32_t(m_cellSize);
+    int sr = 0, sc = 0;
+    if (!storageCellFor(row, col, &sr, &sc))
+        return std::numeric_limits<uint32_t>::max();
+    return m_map.cellOffset(sr, sc);
 }
 
-int MapEditorView::storageIndexFor(int row, int col) const
+bool MapEditorView::storageCellFor(int row, int col,
+                                   int *storageRow, int *storageCol) const
 {
-    if (!isVisualCell(row, col)) return -1;
+    if (!isVisualCell(row, col)) return false;
     const int nativeCols = qMax(1, m_map.dimensions.x);
     const int nativeRows = qMax(1, m_map.dimensions.y);
     int nativeRow = 0;
@@ -2172,11 +2174,20 @@ int MapEditorView::storageIndexFor(int row, int col) const
     }
     // WinOLS StuetzX/Y.bRueckwaerts mirrors the storage axes regardless of the
     // inverse display swap: X always reverses the native column, Y the row.
-    const int srcRow = reversedAxisIndex(nativeRow, nativeRows, m_map.yAxis.reverse);
-    const int srcCol = reversedAxisIndex(nativeCol, nativeCols, m_map.xAxis.reverse);
-    const int storageIndex = m_map.columnMajor
-        ? srcCol * nativeRows + srcRow : srcRow * nativeCols + srcCol;
-    return storageIndex;
+    if (storageRow)
+        *storageRow = reversedAxisIndex(nativeRow, nativeRows, m_map.yAxis.reverse);
+    if (storageCol)
+        *storageCol = reversedAxisIndex(nativeCol, nativeCols, m_map.xAxis.reverse);
+    return true;
+}
+
+int MapEditorView::storageIndexFor(int row, int col) const
+{
+    int sr = 0, sc = 0;
+    if (!storageCellFor(row, col, &sr, &sc)) return -1;
+    const int nativeCols = qMax(1, m_map.dimensions.x);
+    const int nativeRows = qMax(1, m_map.dimensions.y);
+    return m_map.columnMajor ? sc * nativeRows + sr : sr * nativeCols + sc;
 }
 
 int MapEditorView::firstDataCol() const { return 0; }

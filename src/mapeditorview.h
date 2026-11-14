@@ -116,6 +116,8 @@ private:
     double cellPhys(int row, int col) const;
     // Storage-linear index of a visual cell (respects inverse/mirror/columnMajor).
     int storageIndexFor(int row, int col) const;
+    // Storage row/column of a visual cell (post mirror, pre columnMajor).
+    bool storageCellFor(int row, int col, int *storageRow, int *storageCol) const;
     // WinOLS map-link adjustment for one cell (+0x90). Empty when unlinked.
     MapLinkAdjustment linkAdjustment(int row, int col) const;
     // Apply a link adjustment to a raw value using the map's conversion form.

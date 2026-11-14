@@ -209,10 +209,34 @@ struct MapInfo {
         return address + mapDataOffset;
     }
 
+    // WinOLS strides: +0xA8 SkipBytes per cell, +0xAC LineSkipBytes per row.
+    int cellStride() const { return qMax(1, dataSize) + qMax(0, skipBytes); }
+    int rowStride() const {
+        return qMax(1, dimensions.x) * cellStride() + qMax(0, lineSkipBytes);
+    }
+    // Byte offset of a native (storage) cell.  Bit cells use one addressable
+    // byte per logical cell and therefore do not apply the stride here.
+    uint32_t cellOffset(int nativeRow, int nativeCol) const {
+        if (cellDataType == 8 || cellDataType == 9)
+            return cellDataStart()
+                 + uint32_t(nativeRow * qMax(1, dimensions.x) + nativeCol);
+        if (columnMajor)
+            return cellDataStart()
+                 + uint32_t(nativeCol)
+                       * uint32_t(qMax(1, dimensions.y) * cellStride()
+                                  + qMax(0, lineSkipBytes))
+                 + uint32_t(nativeRow) * uint32_t(cellStride());
+        return cellDataStart()
+             + uint32_t(nativeRow) * uint32_t(rowStride())
+             + uint32_t(nativeCol) * uint32_t(cellStride());
+    }
+
     int cellDataLength() const {
-        const qint64 cellCount = qint64(qMax(1, dimensions.x))
-                                * qint64(qMax(1, dimensions.y));
-        const qint64 calculatedBytes = cellCount * qint64(qMax(1, dataSize));
+        const qint64 rows = qMax(1, dimensions.y);
+        const qint64 cols = qMax(1, dimensions.x);
+        const qint64 calculatedBytes = (cellDataType == 8 || cellDataType == 9)
+            ? rows * cols
+            : rows * qint64(rowStride());
         const qint64 storedBytes = qMax<qint64>(0, qint64(length) - mapDataOffset);
         const qint64 bytes = storedBytes > 0
             ? qMin(storedBytes, calculatedBytes) : calculatedBytes;
