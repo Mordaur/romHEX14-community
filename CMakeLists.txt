@@ -729,7 +729,15 @@ target_link_libraries(test_ols_mapjson PRIVATE Qt6::Core Qt6::Gui)
 add_executable(test_romdata_model tests/test_romdata_model.cpp)
 target_include_directories(test_romdata_model PRIVATE src)
 target_link_libraries(test_romdata_model PRIVATE Qt6::Core Qt6::Gui)
+
+add_executable(test_mapvaluecodec tests/test_mapvaluecodec.cpp
+    src/mapvaluecodec.cpp
+)
+target_include_directories(test_mapvaluecodec PRIVATE src)
+target_link_libraries(test_mapvaluecodec PRIVATE Qt6::Core Qt6::Gui)
+
 add_test(NAME romdata_model COMMAND test_romdata_model)
+add_test(NAME mapvaluecodec COMMAND test_mapvaluecodec)
 
 add_test(NAME mapdetect_corpus COMMAND test_mapdetect_corpus)
 # Corpus gates are opt-in: they register only when a real corpus directory is

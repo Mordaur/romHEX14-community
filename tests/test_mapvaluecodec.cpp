@@ -1,0 +1,112 @@
+/*
+ * This file is part of romHEX14.
+ * Copyright (C) 2026 Cristian Tabuyo <contact@romhex14.com>
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+// MapValueCodec behaviour that is not covered by the importer corpora:
+// WinOLS bit cells (DataOrg 8/9), typed decode and the bit-write refusal.
+#include <QCoreApplication>
+#include <QDebug>
+#include <QByteArray>
+
+#include "../src/mapvaluecodec.h"
+#include "../src/romdata.h"
+
+static int failures = 0, passes = 0;
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { qCritical() << "FAIL:" << msg; ++failures; } \
+    else { qDebug() << "  OK:" << msg; ++passes; } \
+} while (0)
+
+static MapInfo makeMap(uint32_t type, int cols, int rows)
+{
+    MapInfo m;
+    m.cellDataType = type;
+    m.dataSize = 1;
+    m.dimensions = {cols, rows};
+    m.address = 0;
+    m.mapDataOffset = 0;
+    return m;
+}
+
+static void testBitCells()
+{
+    qDebug() << "\n=== WinOLS bit cells ===";
+
+    // eBitLoHi (9): cell index i -> bit (i & 7), 8 cells per byte.
+    {
+        MapInfo m = makeMap(9, 3, 1);
+        const QByteArray data("\x05", 1);   // bits 0 and 2 set
+        CHECK(MapValueCodec::decode(data, 0, m, ByteOrder::BigEndian).physicalValue == 1.0,
+              "LoHi cell 0 reads 1");
+        CHECK(MapValueCodec::decode(data, 1, m, ByteOrder::BigEndian).physicalValue == 0.0,
+              "LoHi cell 1 reads 0");
+        CHECK(MapValueCodec::decode(data, 2, m, ByteOrder::BigEndian).physicalValue == 1.0,
+              "LoHi cell 2 reads 1");
+    }
+
+    // eBitHiLo (8): cell index i -> bit (7 - (i & 7)).
+    {
+        MapInfo m = makeMap(8, 8, 1);
+        const QByteArray data("\x81", 1);   // bit 7 and bit 0 set
+        CHECK(MapValueCodec::decode(data, 0, m, ByteOrder::BigEndian).physicalValue == 1.0,
+              "HiLo cell 0 reads MSB");
+        CHECK(MapValueCodec::decode(data, 1, m, ByteOrder::BigEndian).physicalValue == 0.0,
+              "HiLo cell 1 reads 0");
+        CHECK(MapValueCodec::decode(data, 7, m, ByteOrder::BigEndian).physicalValue == 1.0,
+              "HiLo cell 7 reads LSB");
+    }
+
+    // 1x1 maps: the factor is the bit selector (1 -> 0 ... 128 -> 7).
+    {
+        MapInfo m = makeMap(9, 1, 1);
+        m.hasScaling = true;
+        m.scaling.type = CompuMethod::Type::Linear;
+        m.scaling.linA = 4.0;               // bit 2
+        const QByteArray set("\x04", 1);
+        const QByteArray clear("\x00", 1);
+        CHECK(MapValueCodec::decode(set, 0, m, ByteOrder::BigEndian).physicalValue == 1.0,
+              "1x1 LoHi factor 4 selects bit 2");
+        CHECK(MapValueCodec::decode(clear, 0, m, ByteOrder::BigEndian).physicalValue == 0.0,
+              "1x1 LoHi clear bit reads 0");
+    }
+    {
+        MapInfo m = makeMap(8, 1, 1);
+        m.hasScaling = true;
+        m.scaling.type = CompuMethod::Type::Linear;
+        m.scaling.linA = 1.0;               // selector index 0 -> MSB for HiLo
+        const QByteArray set("\x80", 1);
+        CHECK(MapValueCodec::decode(set, 0, m, ByteOrder::BigEndian).physicalValue == 1.0,
+              "1x1 HiLo factor 1 selects bit 7");
+    }
+}
+
+static void testTypedDecode()
+{
+    qDebug() << "\n=== typed decode ===";
+    MapInfo m = makeMap(1, 1, 1);
+    const QByteArray data("\x7f", 1);
+    const CodecResult r = MapValueCodec::decode(data, 0, m, ByteOrder::BigEndian);
+    CHECK(r.status == CodecStatus::Ok && r.rawValue == 127.0 && r.physicalValue == 127.0,
+          "u8 0x7F decodes to 127");
+}
+
+static void testBitWriteRefused()
+{
+    qDebug() << "\n=== bit write guard ===";
+    MapInfo m = makeMap(9, 8, 1);
+    const CodecResult r = MapValueCodec::rawToBytes(1.0, m, ByteOrder::BigEndian);
+    CHECK(r.status == CodecStatus::NonInvertible && !r.message.isEmpty(),
+          "bit-cell writes are refused with a message");
+}
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    testBitCells();
+    testTypedDecode();
+    testBitWriteRefused();
+    qDebug() << "\n" << passes << "passed," << failures << "failed";
+    return failures ? 1 : 0;
+}

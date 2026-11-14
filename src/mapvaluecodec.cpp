@@ -149,6 +149,62 @@ CodecResult MapValueCodec::decode(const QByteArray &data, uint32_t offset,
                                   const MapInfo &map, ByteOrder projectByteOrder)
 {
     CodecResult result;
+
+    // WinOLS bit cells (DataOrg 8 = eBitHiLo, 9 = eBitLoHi): each logical cell
+    // is one bit.  Callers address them with a 1-byte stride from
+    // cellDataStart(), so the storage index is (offset - cellDataStart).
+    // A 1x1 map uses the factor as the bit selector (native then resets the
+    // factor to 1); multi-cell maps pack 8 bits per byte, row-major.
+    if (map.cellDataType == 8 || map.cellDataType == 9) {
+        const qint64 base = qint64(map.cellDataStart());
+        const qint64 cellCount = qint64(qMax(1, map.dimensions.x))
+                               * qint64(qMax(1, map.dimensions.y));
+        const qint64 cellIndex = qint64(offset) - base;
+        if (cellIndex < 0 || cellIndex >= cellCount) {
+            result.status = CodecStatus::InvalidRange;
+            result.message = statusMessage(result.status);
+            return result;
+        }
+        int bit = 0;
+        qint64 byteIndex = base;
+        if (cellCount == 1) {
+            // Factor bit selector: 1 -> 0, 2 -> 1, ... 128 -> 7.
+            const double f = std::round(map.scaling.linA);
+            int idx = 0;
+            if (f >= 1.0 && f <= 128.0) {
+                const int v = int(f);
+                if ((v & (v - 1)) == 0)
+                    while ((1 << idx) != v) ++idx;
+            }
+            bit = (map.cellDataType == 8) ? 7 - idx : idx;
+        } else {
+            byteIndex = base + cellIndex / 8;
+            const int pos = int(cellIndex & 7);
+            bit = (map.cellDataType == 9) ? pos : 7 - pos;
+        }
+        if (byteIndex < 0 || byteIndex >= data.size()) {
+            result.status = CodecStatus::InvalidRange;
+            result.message = statusMessage(result.status);
+            return result;
+        }
+        const quint8 byte = quint8(data.at(int(byteIndex)));
+        result.rawBits = (byte >> bit) & 1u;
+        result.rawBytes = data.mid(int(byteIndex), 1);
+        result.rawValue = double(result.rawBits);
+        double phys = result.rawValue;
+        if (cellCount == 1) {
+            // The factor was consumed as a selector; only the offset remains.
+            if (map.hasScaling && map.scaling.type == CompuMethod::Type::Linear)
+                phys = result.rawValue + map.scaling.linB;
+        } else if (!rawToPhysical(result.rawValue, map, &phys)) {
+            result.status = CodecStatus::NonInvertible;
+            result.message = statusMessage(result.status);
+            return result;
+        }
+        result.physicalValue = phys;
+        return result;
+    }
+
     const int width = cellWidth(map);
     if (offset > uint32_t(data.size()) || width > data.size() - int(offset)) {
         result.status = CodecStatus::InvalidRange;
@@ -232,6 +288,13 @@ CodecResult MapValueCodec::rawToBytes(double raw, const MapInfo &map,
 
     const int width = cellWidth(map);
     const ByteOrder order = cellByteOrder(map, projectByteOrder);
+    if (map.cellDataType == 8 || map.cellDataType == 9) {
+        // Bit writes need a read-modify-write of the host byte.  Refuse for
+        // now instead of zeroing the neighbouring bits.
+        result.status = CodecStatus::NonInvertible;
+        result.message = QObject::tr("Editing bit cells is not supported yet");
+        return result;
+    }
     if (isFloatingPoint(map)) {
         if (width == 4) {
             const double bounded = qBound(-double(std::numeric_limits<float>::max()), raw,
@@ -344,6 +407,10 @@ QString MapValueCodec::formatPhysical(const CodecResult &value, const MapInfo &m
     if (std::isnan(value.physicalValue)) return QStringLiteral("NaN");
     if (std::isinf(value.physicalValue))
         return value.physicalValue < 0.0 ? QStringLiteral("-Inf") : QStringLiteral("+Inf");
+    // Bit cells are single bits: display as integers, never via the factor
+    // heuristic (a 1x1 map's factor is a bit selector, not a scale).
+    if (map.cellDataType == 8 || map.cellDataType == 9)
+        return QString::number(qint64(std::llround(value.physicalValue)));
     // WinOLS Radix (+0xa4): 16/2 render the (truncated) integer in hex/binary,
     // signed when the map is signed; 10 keeps decimal (+ precision).
     if (map.displayRadix == 16 || map.displayRadix == 2) {
