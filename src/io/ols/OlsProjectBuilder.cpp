@@ -26,6 +26,23 @@ static void capturePrimarySegments(const QVector<OlsSegment> &segments,
     }
 }
 
+// WinOLS version names are full paths ("folder1\Original"); split them so the
+// version list can render real (recursive) version folders.
+static void splitVersionName(const QString &raw, QString *folder, QString *leaf)
+{
+    QString s = raw;
+    s.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    const int slash = s.lastIndexOf(QLatin1Char('/'));
+    if (slash >= 0) {
+        *folder = s.left(slash);
+        *leaf = s.mid(slash + 1);
+    } else {
+        folder->clear();
+        *leaf = s;
+    }
+    if (leaf->isEmpty()) *leaf = QStringLiteral("Version");
+}
+
 QVector<Project *> buildProjectsFromOlsImport(const OlsImportResult &result,
                                               const QString &sourcePath,
                                               QObject *parent)
@@ -76,7 +93,8 @@ QVector<Project *> buildProjectsFromOlsImport(const OlsImportResult &result,
     // active one; WinOLS "Open version" switches between them).
     p->versions.clear();
     ProjectVersion pv0;
-    pv0.name    = v0.name.isEmpty() ? QStringLiteral("Original") : v0.name;
+    splitVersionName(v0.name, &pv0.folderPath, &pv0.name);
+    if (pv0.name.isEmpty()) pv0.name = QStringLiteral("Original");
     pv0.created = QDateTime::currentDateTime();
     pv0.data    = v0.romData;
     capturePrimarySegments(v0.segments, pv0.olsSegments);
@@ -87,9 +105,9 @@ QVector<Project *> buildProjectsFromOlsImport(const OlsImportResult &result,
     for (int i = 1; i < result.versions.size(); ++i) {
         const auto &v = result.versions[i];
         ProjectVersion pv;
-        pv.name = v.name.isEmpty()
-                    ? QStringLiteral("Version %1").arg(i)
-                    : v.name;
+        splitVersionName(v.name, &pv.folderPath, &pv.name);
+        if (pv.name.isEmpty())
+            pv.name = QStringLiteral("Version %1").arg(i);
         pv.created = QDateTime::currentDateTime();
         pv.data    = v.romData;
         capturePrimarySegments(v.segments, pv.olsSegments);

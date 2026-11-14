@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QBuffer>
 #include <QDebug>
+#include <cstring>
 #include <QCborStreamWriter>
 #include <QCborStreamReader>
 #include <QCborMap>
@@ -340,6 +341,24 @@ bool Project::addVersionFromData(const QString &name, const QByteArray &data)
     return true;
 }
 
+QStringList Project::changedMapsForVersion(int index) const
+{
+    QStringList changed;
+    const QByteArray data = versionData(index);
+    if (originalData.isEmpty() || data.isEmpty()) return changed;
+    for (const MapInfo &m : maps) {
+        const int len = m.length > 0 ? m.length
+                       : m.dimensions.x * m.dimensions.y * m.dataSize;
+        if (len <= 0) continue;
+        const qint64 end = qint64(m.address) + len;
+        if (end > originalData.size() || end > data.size()) continue;
+        if (std::memcmp(originalData.constData() + m.address,
+                        data.constData() + m.address, size_t(len)) != 0)
+            changed.append(m.name);
+    }
+    return changed;
+}
+
 void Project::finalizeVersionModel()
 {
     // Legacy files stored only the working ROM (currentData) plus optional
@@ -374,6 +393,19 @@ void Project::finalizeVersionModel()
         activeVersion = -1;
         originalVersion = 0;
         return;
+    }
+    // Split legacy full-path version names into folder + leaf (WinOLS stores
+    // version folders as display metadata; imported OLS names are paths).
+    for (auto &v : versions) {
+        if (!v.folderPath.isEmpty()) continue;
+        QString s = v.name;
+        s.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        const int slash = s.lastIndexOf(QLatin1Char('/'));
+        if (slash >= 0) {
+            v.folderPath = s.left(slash);
+            v.name = s.mid(slash + 1);
+            if (v.name.isEmpty()) v.name = QStringLiteral("Version");
+        }
     }
     activeVersion = qBound(0, activeVersion, versions.size() - 1);
     originalVersion = qBound(0, originalVersion, versions.size() - 1);
@@ -765,8 +797,16 @@ static QByteArray encodeVers(const Project &p)
     w.append(QLatin1String("versions"));
     w.startArray(static_cast<quint64>(p.versions.size()));
     for (const auto &v : p.versions) {
-        w.startMap(3);
+        w.startMap(7);
         w.append(QLatin1String("name"));    w.append(v.name);
+        w.append(QLatin1String("folder"));  w.append(v.folderPath);
+        w.append(QLatin1String("state"));   w.append(v.state);
+        w.append(QLatin1String("desc"));    w.append(v.description);
+        w.append(QLatin1String("links"));
+        w.startArray(static_cast<quint64>(v.linkedFiles.size()));
+        for (const QString &link : v.linkedFiles)
+            w.append(link);
+        w.endArray();
         w.append(QLatin1String("created")); w.append(v.created.toString(Qt::ISODate));
         w.append(QLatin1String("data"));
         w.appendByteString(v.data.constData(), v.data.size());
@@ -1253,7 +1293,12 @@ static void decodeVers(Project *p, const QByteArray &payload)
     for (const auto &vv : arr) {
         const QCborMap v = vv.toMap();
         ProjectVersion pv;
-        pv.name    = v[QLatin1String("name")].toString();
+        pv.name        = v[QLatin1String("name")].toString();
+        pv.folderPath  = v[QLatin1String("folder")].toString();
+        pv.state       = v[QLatin1String("state")].toString();
+        pv.description = v[QLatin1String("desc")].toString();
+        for (const auto &link : v[QLatin1String("links")].toArray())
+            pv.linkedFiles.append(link.toString());
         pv.created = QDateTime::fromString(v[QLatin1String("created")].toString(), Qt::ISODate);
         pv.data    = extractBytes(v[QLatin1String("data")]);
         p->versions.append(pv);

@@ -70,6 +70,10 @@ struct OlsSegmentSnapshot {
 
 struct ProjectVersion {
     QString   name;
+    QString   folderPath;     // "/"-delimited WinOLS version folder (display only)
+    QString   state;          // WinOLS version state (descriptive)
+    QString   description;    // user description
+    QStringList linkedFiles;  // reference-only file list (not embedded)
     QDateTime created;
     QByteArray data;   // full ROM snapshot
 
@@ -258,6 +262,8 @@ public:
     bool swapVersions(int a, int b);                    // data + metadata (WinOLS Swap)
     bool setOriginalVersion(int index);                 // data swap (WinOLS "As original")
     bool addVersionFromData(const QString &name, const QByteArray &data);
+    // Maps whose bytes differ from the original reference in a version.
+    QStringList changedMapsForVersion(int index) const;
     void finalizeVersionModel();                        // migrate legacy files / clamp indices
     int  activeVersionIndex() const { return activeVersion; }
     int  originalVersionIndex() const { return originalVersion; }

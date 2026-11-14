@@ -174,6 +174,61 @@ static void testSaveLoadRoundTrip()
     }
 }
 
+static void testVersionMetadata()
+{
+    qDebug() << "\n=== version folders / properties ===";
+    Project p;
+    p.currentData  = rom('A');
+    p.originalData = rom('A');
+    p.finalizeVersionModel();
+    p.duplicateVersion(0, QStringLiteral("Tune"));
+    p.versions[1].folderPath  = QStringLiteral("Stage 1/High torque");
+    p.versions[1].state       = QStringLiteral("autoimport");
+    p.versions[1].description = QStringLiteral("map pack v2");
+    p.versions[1].linkedFiles = {QStringLiteral("/tmp/dyno.csv")};
+
+    QBuffer buf;
+    buf.open(QIODevice::ReadWrite);
+    QString err;
+    CHECK(p.saveToStream(&buf, &err), "save with metadata");
+    buf.seek(0);
+    Project *loaded = Project::loadFromStream(&buf);
+    CHECK(loaded && loaded->versions.size() == 2, "metadata file loads");
+    if (loaded && loaded->versions.size() == 2) {
+        const auto &v = loaded->versions[1];
+        CHECK(v.folderPath == "Stage 1/High torque"
+                  && v.state == "autoimport"
+                  && v.description == "map pack v2"
+                  && v.linkedFiles.size() == 1,
+              "folder/state/description/linked files persisted");
+    }
+    delete loaded;
+}
+
+static void testChangedMaps()
+{
+    qDebug() << "\n=== changed maps per version ===";
+    Project p;
+    p.currentData  = rom('A');
+    p.originalData = rom('A');
+    p.finalizeVersionModel();
+
+    MapInfo m;
+    m.name = "Limit";
+    m.address = 0;
+    m.dimensions = {2, 1};
+    m.dataSize = 1;
+    m.length = 2;
+    p.maps.append(m);
+
+    p.duplicateVersion(0, QStringLiteral("Tune"));
+    p.currentData[0] = 'B';
+    p.commitActiveVersion();
+    CHECK(p.changedMapsForVersion(0).isEmpty(), "original has no changed maps");
+    CHECK(p.changedMapsForVersion(1) == QStringList{QStringLiteral("Limit")},
+          "edited version reports the changed map");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -182,6 +237,8 @@ int main(int argc, char **argv)
     testOperations();
     testOlsImportVersions();
     testSaveLoadRoundTrip();
+    testVersionMetadata();
+    testChangedMaps();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }
