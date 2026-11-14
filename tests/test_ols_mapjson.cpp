@@ -98,8 +98,8 @@ static void testSynthetic()
           "EGT Y axis name/scaling");
 
     const MapInfo *lim = find(res.maps, "RPM Limiter");
-    CHECK(lim && lim->type == "CURVE" && lim->dimensions.x == 1 && lim->dimensions.y == 5,
-          QString("Limiter eZweiInv -> CURVE 1x5 (got %1 %2x%3)").arg(lim?lim->type:"?")
+    CHECK(lim && lim->type == "MAP_INVERSE" && lim->dimensions.x == 1 && lim->dimensions.y == 5,
+          QString("Limiter eZweiInv -> MAP_INVERSE 1x5 (got %1 %2x%3)").arg(lim?lim->type:"?")
               .arg(lim?lim->dimensions.x:0).arg(lim?lim->dimensions.y:0));
     CHECK(lim && lim->dataSize == 2 && !lim->cellBigEndian && lim->cellDataType == 3,
           "Limiter eLoHi -> 16-bit LE");

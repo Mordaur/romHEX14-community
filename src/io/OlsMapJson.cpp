@@ -101,6 +101,10 @@ bool parseDataOrg(const QString &s, DataOrg *out)
         { "eFloatHiLo",  4, true,  6  },
         { "eDoubleLoHi", 8, false, 13 },
         { "eDoubleHiLo", 8, true,  12 },
+        { "eBitHiLo",    1, true,  8  },
+        { "eBitLoHi",    1, false, 9  },
+        { "eInt64HiLo",  8, true,  10 },
+        { "eInt64LoHi",  8, false, 11 },
     };
     const QString t = s.trimmed();
     for (const auto &e : table) {
@@ -116,7 +120,12 @@ QString dataOrgName(int size, bool bigEndian, uint32_t dataType)
 {
     const bool isFloat  = (dataType == 6 || dataType == 7);
     const bool isDouble = (dataType == 12 || dataType == 13);
-    if (isDouble || size == 8) return bigEndian ? QStringLiteral("eDoubleHiLo") : QStringLiteral("eDoubleLoHi");
+    if (dataType == 8 || dataType == 9)
+        return dataType == 8 ? QStringLiteral("eBitHiLo") : QStringLiteral("eBitLoHi");
+    if (isDouble || (size == 8 && dataType == 0))
+        return bigEndian ? QStringLiteral("eDoubleHiLo") : QStringLiteral("eDoubleLoHi");
+    if (dataType == 10 || dataType == 11 || size == 8)
+        return bigEndian ? QStringLiteral("eInt64HiLo") : QStringLiteral("eInt64LoHi");
     if (isFloat)               return bigEndian ? QStringLiteral("eFloatHiLo")  : QStringLiteral("eFloatLoHi");
     if (size == 1)             return QStringLiteral("eByte");
     if (size == 4)             return bigEndian ? QStringLiteral("eHiLoHiLo")   : QStringLiteral("eLoHiLoHi");
@@ -432,11 +441,11 @@ ImportResult importFromJson(const QByteArray &json)
         if (type.compare(QLatin1String("eEinzel"), Qt::CaseInsensitive) == 0
             || (cols == 1 && rows == 1))
             m.type = QStringLiteral("VALUE");
-        else if (type.compare(QLatin1String("eZweiInv"), Qt::CaseInsensitive) == 0
-                 && cols > 1 && rows > 1)
+        else if (type.compare(QLatin1String("eZweiInv"), Qt::CaseInsensitive) == 0)
             m.type = QStringLiteral("MAP_INVERSE");
-        else if (type.compare(QLatin1String("eEindim"), Qt::CaseInsensitive) == 0
-                 || (cols == 1 || rows == 1))
+        else if (type.compare(QLatin1String("eEindim"), Qt::CaseInsensitive) == 0)
+            m.type = QStringLiteral("CURVE");
+        else if (rows == 1)
             m.type = QStringLiteral("CURVE");
         else
             m.type = QStringLiteral("MAP");
@@ -500,14 +509,11 @@ QByteArray exportToJson(const QVector<MapInfo> &maps, const ExportOptions &opt)
         if (m.type.compare(QLatin1String("VALUE"), Qt::CaseInsensitive) == 0
             || (cols == 1 && rows == 1))
             type = QStringLiteral("eEinzel");
-        else if (m.type.compare(QLatin1String("MAP_INVERSE"), Qt::CaseInsensitive) == 0
-                 && cols > 1 && rows > 1)
+        else if (m.type.compare(QLatin1String("MAP_INVERSE"), Qt::CaseInsensitive) == 0)
             type = QStringLiteral("eZweiInv");
-        else if (rows > 1)
-            type = (cols == 1) ? QStringLiteral("eZweiInv")
-                               : QStringLiteral("eZweidim");
-        else if (m.type.compare(QLatin1String("CURVE"), Qt::CaseInsensitive) == 0
-                 || cols == 1 || rows == 1)
+        else if (m.type.compare(QLatin1String("CURVE"), Qt::CaseInsensitive) == 0)
+            type = QStringLiteral("eEindim");
+        else if (rows == 1)
             type = QStringLiteral("eEindim");
         else
             type = QStringLiteral("eZweidim");
