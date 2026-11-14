@@ -1283,8 +1283,8 @@ void bindStubApi(sol::state &L, LuaEngine *engine)
         else if (name == QStringLiteral("Zeilen"))      { m->dimensions.y = int(val.as<double>()); }
         else if (name == QStringLiteral("bVorzeichen")) { m->dataSigned = int(val.as<double>()) != 0; }
         else if (name == QStringLiteral("Feldwerte.StartAddr")) { m->address = uint32_t(val.as<double>()); }
-        else if (name == QStringLiteral("Feldwerte.Faktor"))    { m->scaling.linA = val.as<double>(); m->hasScaling = true; }
-        else if (name == QStringLiteral("Feldwerte.Offset"))    { m->scaling.linB = val.as<double>(); m->hasScaling = true; }
+        else if (name == QStringLiteral("Feldwerte.Faktor"))    { m->scaling.type = CompuMethod::Type::Linear; m->scaling.linA = val.as<double>(); m->hasScaling = true; }
+        else if (name == QStringLiteral("Feldwerte.Offset"))    { m->scaling.type = CompuMethod::Type::Linear; m->scaling.linB = val.as<double>(); m->hasScaling = true; }
         else if (name == QStringLiteral("Feldwerte.Einheit"))   { m->scaling.unit = sv; }
         else if (name == QStringLiteral("bKehrwert"))           { setScalingReciprocal(*m, val.as<double>() != 0.0); }
         else if (name == QStringLiteral("Feldwerte.PreOffset")) { setScalingPreOffset(*m, val.as<double>()); }
