@@ -101,12 +101,36 @@ static void testBitWriteRefused()
           "bit-cell writes are refused with a message");
 }
 
+static void testRomValueWidths()
+{
+    qDebug() << "\n=== shared ROM reader widths ===";
+    const QByteArray be = QByteArray::fromHex("0000000100000002");
+    const QByteArray le = QByteArray::fromHex("0200000001000000");
+    const auto *beData = reinterpret_cast<const uint8_t *>(be.constData());
+    const auto *leData = reinterpret_cast<const uint8_t *>(le.constData());
+    CHECK(readRomValueAsDouble(beData, be.size(), 0, 8, ByteOrder::BigEndian, false)
+              == 4294967298.0,
+          "8-byte BE unsigned");
+    CHECK(readRomValueAsDouble(leData, le.size(), 0, 8, ByteOrder::LittleEndian, false)
+              == 4294967298.0,
+          "8-byte LE unsigned");
+    const QByteArray neg = QByteArray::fromHex("FFFFFFFFFFFFFFFE");
+    CHECK(readRomValueAsDouble(reinterpret_cast<const uint8_t *>(neg.constData()),
+                               neg.size(), 0, 8, ByteOrder::BigEndian, true) == -2.0,
+          "8-byte BE signed -2");
+    const QByteArray shortData("\x01", 1);
+    CHECK(readRomValueAsDouble(reinterpret_cast<const uint8_t *>(shortData.constData()),
+                               1, 0, 8, ByteOrder::BigEndian, false) == 0.0,
+          "8-byte read beyond the buffer returns 0");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
     testBitCells();
     testTypedDecode();
     testBitWriteRefused();
+    testRomValueWidths();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }

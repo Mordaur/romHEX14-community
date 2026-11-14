@@ -331,8 +331,22 @@ inline double signExtendRaw(uint32_t raw, int cellSize, bool isSigned) {
 }
 
 // Read a value as double, handling signed types (SBYTE/SWORD/SLONG) correctly
+// Read a value as double.  64-bit cells were previously unsupported and
+// silently returned 0 in every legacy reader (axis decode, tables, exports).
 inline double readRomValueAsDouble(const uint8_t *data, int dataLen, uint32_t offset,
                                     int cellSize, ByteOrder bo, bool isSigned) {
+    if (cellSize == 8) {
+        if (!data || qint64(offset) + 8 > dataLen) return 0.0;
+        quint64 bits = 0;
+        if (bo == ByteOrder::BigEndian) {
+            for (int i = 0; i < 8; ++i)
+                bits = (bits << 8) | data[offset + i];
+        } else {
+            for (int i = 7; i >= 0; --i)
+                bits = (bits << 8) | data[offset + i];
+        }
+        return isSigned ? double(qint64(bits)) : double(bits);
+    }
     uint32_t raw = readRomValue(data, dataLen, offset, cellSize, bo);
     return signExtendRaw(raw, cellSize, isSigned);
 }
