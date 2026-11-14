@@ -271,9 +271,10 @@ void importAxis(const QJsonObject &o, const QString &prefix, int count,
         ax.fixedValues = parseValueList(values);
     }
 
-    if (parseBool(str("bBackwards")))
-        warnings.append(QStringLiteral("%1: %2bBackwards is not supported (axis imported in stored order)")
-                            .arg(mapName, prefix));
+    ax.reverse = parseBool(str("bBackwards"));
+    const int radix = parseInt(str("Radix"), 10);
+    if (radix == 2 || radix == 10 || radix == 16)
+        ax.radix = radix;
     if (parseInt(str("SkipBytes"), 0) != 0)
         warnings.append(QStringLiteral("%1: %2SkipBytes ignored").arg(mapName, prefix));
 }
@@ -298,11 +299,11 @@ void exportAxis(QJsonObject &o, const QString &prefix, const AxisInfo &ax,
     put("IdName",        ax.inputName);
     put("Offset",        formatDecimal(offset, 6, opt.decimalComma));
     put("Precision",     QString::number(prec));
-    put("Radix",         QStringLiteral("10"));
+    put("Radix",         QString::number(ax.radix));
     put("SignatureByte", QStringLiteral("0x-1"));
     put("SkipBytes",     QStringLiteral("0"));
     put("Unit",          unit);
-    put("bBackwards",    QStringLiteral("0"));
+    put("bBackwards",    ax.reverse ? QStringLiteral("1") : QStringLiteral("0"));
     put("bReciprocal",   reciprocal ? QStringLiteral("1") : QStringLiteral("0"));
 
     if (inRom) {
@@ -376,7 +377,7 @@ ImportResult importFromJson(const QByteArray &json)
         m.folderPath  = str("FolderName").trimmed();
         if (m.name.isEmpty()) m.name = m.id;
         if (m.name.isEmpty()) m.name = QStringLiteral("Map %1").arg(idx);
-        m.description = m.name;
+        m.description = str("Description").trimmed();
         m.linkConfidence = 100;
         m.columnMajor    = false;
 
@@ -401,9 +402,17 @@ ImportResult importFromJson(const QByteArray &json)
             continue;
         }
         m.dimensions = { cols, rows };
-        if (cols == 1 && rows == 1)      m.type = QStringLiteral("VALUE");
-        else if (cols > 1 && rows > 1)   m.type = QStringLiteral("MAP");
-        else                             m.type = QStringLiteral("CURVE");
+        if (type.compare(QLatin1String("eEinzel"), Qt::CaseInsensitive) == 0
+            || (cols == 1 && rows == 1))
+            m.type = QStringLiteral("VALUE");
+        else if (type.compare(QLatin1String("eZweiInv"), Qt::CaseInsensitive) == 0
+                 && cols > 1 && rows > 1)
+            m.type = QStringLiteral("MAP_INVERSE");
+        else if (type.compare(QLatin1String("eEindim"), Qt::CaseInsensitive) == 0
+                 || (cols == 1 || rows == 1))
+            m.type = QStringLiteral("CURVE");
+        else
+            m.type = QStringLiteral("MAP");
 
         // Cell layout
         DataOrg org;
@@ -426,7 +435,15 @@ ImportResult importFromJson(const QByteArray &json)
         fillScaling(m.scaling, m.hasScaling,
                     okF ? factor : 1.0, okO ? offset : 0.0,
                     parseBool(str("bReciprocal")), str("Fieldvalues.Unit"),
-                    parseInt(str("Precision"), 2));
+                     parseInt(str("Precision"), 2));
+        m.viewDifference = parseBool(str("bDelta"));
+        m.viewPercent = parseBool(str("bPercent")) || parseBool(str("bProzent"));
+        m.viewOriginalValues = parseBool(str("bOriginal"))
+            || parseBool(str("bOriginalValues"))
+            || parseBool(str("bOriginalWerte"));
+        const int radix = parseInt(str("Radix"), 10);
+        if (radix == 2 || radix == 10 || radix == 16)
+            m.displayRadix = radix;
 
         // Axes — only the ones that span more than one point matter.
         if (cols > 1)
@@ -451,10 +468,20 @@ QByteArray exportToJson(const QVector<MapInfo> &maps, const ExportOptions &opt)
         const int rows = qMax(1, m.dimensions.y);
 
         QString type;
-        if (cols == 1 && rows == 1)     type = QStringLiteral("eEinzel");
-        else if (cols > 1 && rows > 1)  type = QStringLiteral("eZweidim");
-        else if (rows > 1)              type = QStringLiteral("eZweiInv");
-        else                            type = QStringLiteral("eEindim");
+        if (m.type.compare(QLatin1String("VALUE"), Qt::CaseInsensitive) == 0
+            || (cols == 1 && rows == 1))
+            type = QStringLiteral("eEinzel");
+        else if (m.type.compare(QLatin1String("MAP_INVERSE"), Qt::CaseInsensitive) == 0
+                 && cols > 1 && rows > 1)
+            type = QStringLiteral("eZweiInv");
+        else if (rows > 1)
+            type = (cols == 1) ? QStringLiteral("eZweiInv")
+                               : QStringLiteral("eZweidim");
+        else if (m.type.compare(QLatin1String("CURVE"), Qt::CaseInsensitive) == 0
+                 || cols == 1 || rows == 1)
+            type = QStringLiteral("eEindim");
+        else
+            type = QStringLiteral("eZweidim");
 
         double factor, offset; bool reciprocal;
         scalingToOls(m.scaling, m.hasScaling, &factor, &offset, &reciprocal);
@@ -479,15 +506,15 @@ QByteArray exportToJson(const QVector<MapInfo> &maps, const ExportOptions &opt)
         o.insert(QLatin1String("Name"),                 m.name);
         o.insert(QLatin1String("Precision"),            QString::number(prec));
         o.insert(QLatin1String("RWin"),                 QStringLiteral("eBars"));
-        o.insert(QLatin1String("Radix"),                QStringLiteral("10"));
+        o.insert(QLatin1String("Radix"),                QString::number(m.displayRadix));
         o.insert(QLatin1String("Rows"),                 QString::number(rows));
         o.insert(QLatin1String("SkipBytes"),            QStringLiteral("0"));
         o.insert(QLatin1String("Type"),                 type);
         o.insert(QLatin1String("ViewMode"),             QStringLiteral("eViewText"));
-        o.insert(QLatin1String("bDelta"),               QStringLiteral("0"));
-        o.insert(QLatin1String("bOriginal"),            QStringLiteral("0"));
-        o.insert(QLatin1String("bOriginalValues"),      QStringLiteral("0"));
-        o.insert(QLatin1String("bPercent"),             QStringLiteral("0"));
+        o.insert(QLatin1String("bDelta"),               m.viewDifference ? QStringLiteral("1") : QStringLiteral("0"));
+        o.insert(QLatin1String("bOriginal"),            m.viewOriginalValues ? QStringLiteral("1") : QStringLiteral("0"));
+        o.insert(QLatin1String("bOriginalValues"),      m.viewOriginalValues ? QStringLiteral("1") : QStringLiteral("0"));
+        o.insert(QLatin1String("bPercent"),             m.viewPercent ? QStringLiteral("1") : QStringLiteral("0"));
         o.insert(QLatin1String("bReciprocal"),          reciprocal ? QStringLiteral("1") : QStringLiteral("0"));
         o.insert(QLatin1String("bSigned"),              m.dataSigned ? QStringLiteral("1") : QStringLiteral("0"));
         arr.append(o);

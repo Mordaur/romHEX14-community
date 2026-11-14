@@ -513,8 +513,10 @@ MapEditorView::MapEditorView(QWidget *parent)
         QString info = QString("%1x%2").arg(m_map.dimensions.x).arg(m_map.dimensions.y);
         if (m_map.hasScaling) info += QString(" factor=%1").arg(m_map.scaling.linA);
         if (!m_map.scaling.unit.isEmpty()) info += " unit=" + m_map.scaling.unit;
-        if (!m_map.xAxis.scaling.unit.isEmpty()) info += " X=" + m_map.xAxis.scaling.unit;
-        if (!m_map.yAxis.scaling.unit.isEmpty()) info += " Y=" + m_map.yAxis.scaling.unit;
+        if (!mapColumnAxis(m_map).scaling.unit.isEmpty())
+            info += " X=" + mapColumnAxis(m_map).scaling.unit;
+        if (!mapRowAxis(m_map).scaling.unit.isEmpty())
+            info += " Y=" + mapRowAxis(m_map).scaling.unit;
 
         QString prompt = QString(
             "Map: %1. %2. Dimensions: %3. "
@@ -1187,7 +1189,11 @@ void MapEditorView::showMap(const QByteArray &romData, const MapInfo &map,
 
     m_cellSize  = (map.dataSize > 0) ? map.dataSize : 2;
     m_byteOrder = byteOrder;
-    if (m_displayColumns <= 0) m_displayColumns = qMax(1, map.dimensions.x);
+    if (m_displayColumns <= 0) {
+        // MAP_INVERSE displays the native y dimension along the visual columns.
+        m_displayColumns = qMax(1, isInverseMapType(map)
+                                      ? map.dimensions.y : map.dimensions.x);
+    }
     if (m_displayColumnsSpin) {
         QSignalBlocker block(m_displayColumnsSpin);
         m_displayColumnsSpin->setValue(qBound(1, m_displayColumns, 256));
@@ -1449,7 +1455,9 @@ void MapEditorView::buildTable()
         if (!ax.scaling.unit.isEmpty()) s += "  [" + ax.scaling.unit + "]";
         return s;
     };
-    QString xU = fmtAx(m_map.xAxis), yU = fmtAx(m_map.yAxis);
+    const AxisInfo &columnAxis = mapColumnAxis(m_map);
+    const AxisInfo &rowAxis = mapRowAxis(m_map);
+    QString xU = fmtAx(columnAxis), yU = fmtAx(rowAxis);
     QString axisText;
     if (!xU.isEmpty()) axisText += "X:  " + xU;
     if (!xU.isEmpty() && !yU.isEmpty()) axisText += "        ";
@@ -1496,12 +1504,12 @@ void MapEditorView::buildTable()
 
     for (int c = 0; c < cols; ++c)
         m_table->setHorizontalHeaderItem(c, new QTableWidgetItem(
-            cols == nativeCols ? axLabel(m_map.xAxis, c) : QString::number(c)));
+            cols == nativeCols ? axLabel(columnAxis, c) : QString::number(c)));
     m_table->setHorizontalHeaderItem(cols, new QTableWidgetItem(""));
 
     for (int r = 0; r < rows; ++r)
         m_table->setVerticalHeaderItem(r, new QTableWidgetItem(
-            cols == nativeCols ? axLabel(m_map.yAxis, r) : QString::number(r)));
+            cols == nativeCols ? axLabel(rowAxis, r) : QString::number(r)));
 
     for (int r = 0; r < rows; ++r) {
         double rowPct = 0;
@@ -1590,7 +1598,7 @@ void MapEditorView::buildTable()
 
     // Column widths
     m_table->resizeColumnsToContents();
-    const bool hasX = m_map.xAxis.hasValues();
+    const bool hasX = columnAxis.hasValues();
     const int minW = hasX ? 52 : 40, maxW = hasX ? 88 : 76;
     for (int c = 0; c < cols; ++c)
         m_table->setColumnWidth(c, qBound(minW, m_table->columnWidth(c), maxW));
@@ -1598,7 +1606,7 @@ void MapEditorView::buildTable()
     m_table->setColumnWidth(cols, 48);
     m_table->horizontalHeader()->setSectionResizeMode(cols, QHeaderView::Fixed);
     m_table->setItemDelegateForColumn(cols, new RowBarDelegate(m_table));
-    m_table->verticalHeader()->setMinimumWidth(m_map.yAxis.hasValues() ? 64 : 36);
+    m_table->verticalHeader()->setMinimumWidth(rowAxis.hasValues() ? 64 : 36);
 
     // In a difference view the per-cell sign tints live in BackgroundRole,
     // which the delegate only paints when heat coloring is on — so force it
@@ -1609,7 +1617,11 @@ void MapEditorView::buildTable()
 
     m_table->setUpdatesEnabled(true);
 
-    if (m_btn3D->isChecked()) m_map3d->showMap(m_data, m_map);
+    if (m_btn3D->isChecked()) {
+        MapInfo viewMap = m_map;
+        if (isInverseMapType(viewMap)) std::swap(viewMap.xAxis, viewMap.yAxis);
+        m_map3d->showMap(m_data, viewMap);
+    }
     updateStatusBar();
 }
 
@@ -2015,7 +2027,11 @@ void MapEditorView::cancelInlineEditor()
 // ═══════════════════════════════════════════════════════════════════════════════
 int MapEditorView::displayColumns() const
 {
-    return qBound(1, m_displayColumns > 0 ? m_displayColumns : m_map.dimensions.x, 256);
+    // MAP_INVERSE shows the native rows as visual columns (axis roles swapped),
+    // so its default width is the y dimension.
+    const int nativeDefault = isInverseMapType(m_map)
+        ? m_map.dimensions.y : m_map.dimensions.x;
+    return qBound(1, m_displayColumns > 0 ? m_displayColumns : nativeDefault, 256);
 }
 
 bool MapEditorView::isVisualCell(int row, int col) const
@@ -2030,19 +2046,23 @@ uint32_t MapEditorView::visualCellOffset(int row, int col) const
     if (!isVisualCell(row, col)) return std::numeric_limits<uint32_t>::max();
     const int nativeCols = qMax(1, m_map.dimensions.x);
     const int nativeRows = qMax(1, m_map.dimensions.y);
-    const int index = row * displayColumns() + col;
-    const int nativeRow = index / nativeCols;
-    const int nativeCol = index % nativeCols;
-    // WinOLS StuetzX/Y.bRueckwaerts: read the axis in reverse (mirror) order.
-    const bool revX = m_map.xAxis.reverse;
-    const bool revY = m_map.yAxis.reverse;
-    if (!revX && !revY) {
-        const int storageIndex = m_map.columnMajor
-            ? nativeCol * nativeRows + nativeRow : index;
-        return m_map.cellDataStart() + uint32_t(storageIndex) * m_cellSize;
+    int nativeRow = 0;
+    int nativeCol = 0;
+    if (isInverseMapType(m_map)) {
+        // MAP_INVERSE: the grid is displayed transposed — visual rows are the
+        // native x (column) axis and visual columns the native y (row) axis.
+        // Edits still resolve to the same native cell.
+        nativeRow = col;
+        nativeCol = row;
+    } else {
+        const int index = row * displayColumns() + col;
+        nativeRow = index / nativeCols;
+        nativeCol = index % nativeCols;
     }
-    const int srcRow = reversedAxisIndex(nativeRow, nativeRows, revY);
-    const int srcCol = reversedAxisIndex(nativeCol, nativeCols, revX);
+    // WinOLS StuetzX/Y.bRueckwaerts mirrors the storage axes regardless of the
+    // inverse display swap: X always reverses the native column, Y the row.
+    const int srcRow = reversedAxisIndex(nativeRow, nativeRows, m_map.yAxis.reverse);
+    const int srcCol = reversedAxisIndex(nativeCol, nativeCols, m_map.xAxis.reverse);
     const int storageIndex = m_map.columnMajor
         ? srcCol * nativeRows + srcRow : srcRow * nativeCols + srcCol;
     return m_map.cellDataStart() + uint32_t(storageIndex) * m_cellSize;

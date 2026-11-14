@@ -838,13 +838,30 @@ static AxisInfo decodeAxisInfo(const QCborMap &m)
     return ax;
 }
 
+static QString normalizeLegacyMapType(const QString &type)
+{
+    // These values were exposed by an old romHEX selector but never had
+    // separate map semantics. Keep old projects readable without retaining
+    // dead type values in the current model.
+    if (type == QStringLiteral("3D") || type == QStringLiteral("3D Inverse"))
+        return QStringLiteral("MAP");
+    // "2D Inverse" is the pre-MAP_INVERSE spelling. Older files can contain it
+    // for two indistinguishable flavours: imported eZweiInv maps (natural
+    // axes) and maps the user toggled (axes physically swapped on disk).
+    // Mapping to MAP preserves exactly the layout those files displayed
+    // before the rename instead of double-swapping the toggled flavour.
+    if (type == QStringLiteral("2D Inverse"))
+        return QStringLiteral("MAP");
+    return type;
+}
+
 static MapInfo decodeMapInfo(const QCborMap &m)
 {
     MapInfo mi;
     mi.name           = m[QLatin1String("name")].toString();
     mi.id             = m[QLatin1String("id")].toString();
     mi.description    = m[QLatin1String("desc")].toString();
-    mi.type           = m[QLatin1String("type")].toString();
+    mi.type           = normalizeLegacyMapType(m[QLatin1String("type")].toString());
     mi.rawAddress     = static_cast<uint32_t>(m[QLatin1String("rawAddr")].toInteger());
     mi.address        = static_cast<uint32_t>(m[QLatin1String("addr")].toInteger());
     mi.length         = static_cast<int>(m[QLatin1String("len")].toInteger());
@@ -1303,7 +1320,7 @@ static MapInfo loadMapInfo(const QJsonObject &o)
     m.name           = o["name"].toString();
     m.id             = o["id"].toString();
     m.description    = o["desc"].toString();
-    m.type           = o["type"].toString();
+    m.type           = normalizeLegacyMapType(o["type"].toString());
     m.address        = o["addr"].toString().toUInt(nullptr, 0);
     m.rawAddress     = o["raw"].toString().toUInt(nullptr, 0);
     m.length         = o["len"].toInt();

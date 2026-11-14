@@ -124,7 +124,7 @@ struct AxisInfo {
     // OLS format: drives the byte layoutub_7FF72EDDDED0.
     // See AXIS_CELLWIDTH_SCHEMA.md.
     // Values:  1/8/9 = u8;  2 = u16 BE;  3 = u16 LE;  4 = u32 BE;  5 = u32 LE;
-    //          6 = float BE;  7 = float LE;  10 = i64;  11 = u64 LE;
+    //          6 = float BE;  7 = float LE;  10 = 64-bit BE;  11 = 64-bit LE;
     //          12 = double BE;  13 = double LE.
     // 0 = "unknown / not from OLS format" (A2L imports leave this at 0 and rely on
     // the ptsDataSize/ptsSigned pair instead).
@@ -142,10 +142,9 @@ struct MapInfo {
     QString name;
     QString id;            // WinOLS Technical Identifier / Map ID (e.g. "med17.9_compress")
     QString description;
-    QString type;          // MAP, CURVE, VALUE, VAL_BLK, "2D Inverse"
-                           // WinOLS eZweiInv is an axis-block interpretation; romHEX
-                           // stores the equivalent transpose (axes + dimensions swapped
-                           // when the user toggles MAP <-> 2D Inverse in Properties).
+    QString type;          // MAP, CURVE, VALUE, VAL_BLK, MAP_INVERSE
+                           // MAP_INVERSE is an axis-role interpretation; dimensions and
+                           // cell storage remain unchanged.
     int markerPos = 0;     // OLS record marker file offset
     uint32_t rawAddress = 0;
     uint32_t address = 0;  // file offset (rawAddress - baseAddress)
@@ -181,7 +180,7 @@ struct MapInfo {
     // OLS format: byte layout enum for CELL data (analogue of
     // AxisInfo::ptsDataType for cells). Values:
     //   1/8/9 = u8; 2 = u16 BE; 3 = u16 LE; 4 = u32 BE; 5 = u32 LE;
-    //   6 = float BE; 7 = float LE; 10 = i64; 11 = u64 LE;
+    //   6 = float BE; 7 = float LE; 10 = 64-bit BE; 11 = 64-bit LE;
     //   12 = double BE; 13 = double LE.
     // 0 = unknown / not from OLS (A2L imports rely on dataSize/dataSigned).
     uint32_t cellDataType = 0;
@@ -233,7 +232,7 @@ inline QString mapTypeFromWinOlsEnum(int e) {
     case 2: return QStringLiteral("VALUE");        // eEinzel (single value)
     case 3: return QStringLiteral("CURVE");        // eEindim (one-dimensional)
     case 4: return QStringLiteral("MAP");          // eZweidim (two-dimensional)
-    case 5: return QStringLiteral("2D Inverse");   // eZweiInv
+    case 5: return QStringLiteral("MAP_INVERSE");  // eZweiInv
     default: return QStringLiteral("VALUE");       // eKennTypNone / eHexDump
     }
 }
@@ -242,7 +241,10 @@ inline int mapTypeToWinOlsEnum(const QString &t) {
     if (t == QStringLiteral("VALUE"))       return 2;   // eEinzel
     if (t == QStringLiteral("CURVE"))       return 3;   // eEindim
     if (t == QStringLiteral("MAP"))         return 4;   // eZweidim
-    if (t == QStringLiteral("2D Inverse"))  return 5;   // eZweiInv
+    // "2D Inverse" is the legacy pre-rename spelling; normalisation on project
+    // load maps it to MAP, but tolerate it here for JSON/Lua input paths.
+    if (t == QStringLiteral("MAP_INVERSE")
+        || t == QStringLiteral("2D Inverse")) return 5;  // eZweiInv
     return 0;                                            // eKennTypNone
 }
 
@@ -250,6 +252,18 @@ inline int mapTypeToWinOlsEnum(const QString &t) {
 // source index along one axis. Shared by the editor so it can be unit-tested.
 inline int reversedAxisIndex(int index, int count, bool reverse) {
     return (reverse && count > 0) ? (count - 1 - index) : index;
+}
+
+inline bool isInverseMapType(const MapInfo &map) {
+    return map.type == QStringLiteral("MAP_INVERSE");
+}
+
+inline const AxisInfo &mapColumnAxis(const MapInfo &map) {
+    return isInverseMapType(map) ? map.yAxis : map.xAxis;
+}
+
+inline const AxisInfo &mapRowAxis(const MapInfo &map) {
+    return isInverseMapType(map) ? map.xAxis : map.yAxis;
 }
 
 struct MapRegion {

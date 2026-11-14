@@ -215,7 +215,10 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     if (m_lineSkipSpin) connect(m_lineSkipSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
     connect(m_numFmtCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [notify](int) { notify(); });
     connect(m_signCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
-    if (m_recipCheck) connect(m_recipCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
+    if (m_recipCheck) connect(m_recipCheck, &QCheckBox::toggled, this,
+                              [this, notify](bool) { updateScalingWidgets(); notify(); });
+    if (m_mapScalingGroup) connect(m_mapScalingGroup, &QGroupBox::toggled, this,
+                                   [this, notify](bool) { updateScalingWidgets(); notify(); });
     connect(m_diffCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
     connect(m_oriCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
     connect(m_pctCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
@@ -233,7 +236,10 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     if (m_xSkipBytesSpin)connect(m_xSkipBytesSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
     if (m_xSigByteEdit)  connect(m_xSigByteEdit, &QLineEdit::textChanged, this, [notify]() { notify(); });
     if (m_xSignCheck)    connect(m_xSignCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
-    if (m_xRecipCheck)   connect(m_xRecipCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
+    if (m_xRecipCheck)   connect(m_xRecipCheck, &QCheckBox::toggled, this,
+                                  [this, notify](bool) { updateScalingWidgets(); notify(); });
+    if (m_xScalingGroup) connect(m_xScalingGroup, &QGroupBox::toggled, this,
+                                 [this, notify](bool) { updateScalingWidgets(); notify(); });
     if (m_xReverseCheck) connect(m_xReverseCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
     if (m_xFactorSpin)   connect(m_xFactorSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
     if (m_xOffsetSpin)   connect(m_xOffsetSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
@@ -249,7 +255,10 @@ MapPropertiesDialog::MapPropertiesDialog(const MapInfo &map, ByteOrder byteOrder
     if (m_ySkipBytesSpin)connect(m_ySkipBytesSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify](int) { notify(); });
     if (m_ySigByteEdit)  connect(m_ySigByteEdit, &QLineEdit::textChanged, this, [notify]() { notify(); });
     if (m_ySignCheck)    connect(m_ySignCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
-    if (m_yRecipCheck)   connect(m_yRecipCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
+    if (m_yRecipCheck)   connect(m_yRecipCheck, &QCheckBox::toggled, this,
+                                  [this, notify](bool) { updateScalingWidgets(); notify(); });
+    if (m_yScalingGroup) connect(m_yScalingGroup, &QGroupBox::toggled, this,
+                                 [this, notify](bool) { updateScalingWidgets(); notify(); });
     if (m_yReverseCheck) connect(m_yReverseCheck, &QCheckBox::toggled, this, [notify](bool) { notify(); });
     if (m_yFactorSpin)   connect(m_yFactorSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
     if (m_yOffsetSpin)   connect(m_yOffsetSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [notify](double) { notify(); });
@@ -347,8 +356,10 @@ QWidget *MapPropertiesDialog::buildMapTab()
 
     // Type
     m_typeCombo = new QComboBox();
-    m_typeCombo->addItems({"MAP", "CURVE", "VALUE", "VAL_BLK",
-                           "2D Inverse", "3D", "3D Inverse"});
+    m_typeCombo->addItem(tr("Value"), QStringLiteral("VALUE"));
+    m_typeCombo->addItem(tr("1D Curve"), QStringLiteral("CURVE"));
+    m_typeCombo->addItem(tr("2D Map"), QStringLiteral("MAP"));
+    m_typeCombo->addItem(tr("2D Map (Inverse)"), QStringLiteral("MAP_INVERSE"));
     fl->addRow(tr("Type:"), m_typeCombo);
 
     // Columns × rows
@@ -393,13 +404,16 @@ QWidget *MapPropertiesDialog::buildMapTab()
     // Checkboxes row
     auto *chkRow = new QHBoxLayout();
     m_signCheck  = new QCheckBox(tr("Sign"));
-    m_recipCheck = new QCheckBox(tr("Reciprocal (1/x)"));
+    m_recipCheck = new QCheckBox(tr("Reciprocal formula"));
     m_diffCheck  = new QCheckBox(tr("Difference"));
     m_oriCheck   = new QCheckBox(tr("Original values"));
     m_pctCheck   = new QCheckBox(tr("Percent"));
+    m_signCheck->setToolTip(tr("Interpret stored values as signed integers instead of unsigned integers."));
+    m_recipCheck->setToolTip(tr("Use reciprocal scaling: physical = factor / (raw + PreOffset) + offset."));
+    m_diffCheck->setToolTip(tr("Display the difference between current and original map values."));
+    m_oriCheck->setToolTip(tr("Display values from the original ROM instead of the edited ROM."));
+    m_pctCheck->setToolTip(tr("Display values as percentages where supported by the map definition."));
     chkRow->addWidget(m_signCheck);
-    chkRow->addSpacing(12);
-    chkRow->addWidget(m_recipCheck);
     chkRow->addSpacing(12);
     chkRow->addWidget(m_diffCheck);
     chkRow->addStretch();
@@ -414,47 +428,52 @@ QWidget *MapPropertiesDialog::buildMapTab()
     fl->addRow(makeSeparator());
 
     // Factor / offset group
-    auto *fctGroup = new QGroupBox(tr("Factor, offset"));
+    m_mapScalingGroup = new QGroupBox(tr("Factor, offset"));
+    auto *fctGroup = m_mapScalingGroup;
     fctGroup->setCheckable(true);
     auto *fgl = new QVBoxLayout(fctGroup);
     fgl->setSpacing(4);
+    fgl->addWidget(m_recipCheck);
 
     auto *fctRow = new QHBoxLayout();
+    auto *valLbl = new QLabel(tr("Value ="));
+    valLbl->setStyleSheet("color:#8b949e;");
     m_factorSpin = new CompactDoubleSpinBox();
     m_factorSpin->setRange(-1e9, 1e9); m_factorSpin->setDecimals(12);
     m_factorSpin->setSingleStep(0.001); m_factorSpin->setFixedWidth(140);
-    auto *mulLbl = new QLabel("× EPROM");
+    m_mapScaleOp1 = new QLabel("× EPROM");
+    auto *mulLbl = m_mapScaleOp1;
     mulLbl->setStyleSheet("color:#8b949e;");
+    fctRow->addWidget(valLbl);
+    fctRow->addSpacing(8);
     fctRow->addWidget(m_factorSpin);
     fctRow->addWidget(mulLbl);
-    fctRow->addStretch();
-    fgl->addLayout(fctRow);
-
-    auto *offRow = new QHBoxLayout();
-    auto *valLbl = new QLabel(tr("Value ="));
-    valLbl->setStyleSheet("color:#8b949e;");
-    m_offsetSpin = new CompactDoubleSpinBox();
-    m_offsetSpin->setRange(-1e9, 1e9); m_offsetSpin->setDecimals(12);
-    m_offsetSpin->setSingleStep(0.001); m_offsetSpin->setFixedWidth(140);
-    auto *plusLbl = new QLabel("+");
-    plusLbl->setStyleSheet("color:#8b949e;");
-    offRow->addWidget(valLbl);
-    offRow->addSpacing(8);
-    offRow->addWidget(plusLbl);
-    offRow->addWidget(m_offsetSpin);
-    offRow->addStretch();
-    fgl->addLayout(offRow);
-
-    auto *preRow = new QHBoxLayout();
-    auto *preLbl = new QLabel(tr("PreOffset (1/x):"));
-    preLbl->setStyleSheet("color:#8b949e;");
+    fctRow->addWidget(new QLabel("EPROM"));
+    m_mapScalePreOpen = new QLabel(" + ");
+    m_mapScalePreClose = new QLabel(" ) ");
     m_preOffsetSpin = new CompactDoubleSpinBox();
     m_preOffsetSpin->setRange(-1e9, 1e9); m_preOffsetSpin->setDecimals(12);
     m_preOffsetSpin->setSingleStep(0.001); m_preOffsetSpin->setFixedWidth(140);
-    preRow->addWidget(preLbl);
-    preRow->addWidget(m_preOffsetSpin);
-    preRow->addStretch();
-    fgl->addLayout(preRow);
+    fctRow->addWidget(m_mapScalePreOpen);
+    fctRow->addWidget(m_preOffsetSpin);
+    fctRow->addWidget(m_mapScalePreClose);
+    m_mapScaleOffsetOp = new QLabel("+");
+    auto *plusLbl = m_mapScaleOffsetOp;
+    plusLbl->setStyleSheet("color:#8b949e;");
+    fctRow->addWidget(plusLbl);
+    m_offsetSpin = new CompactDoubleSpinBox();
+    m_offsetSpin->setRange(-1e9, 1e9); m_offsetSpin->setDecimals(12);
+    m_offsetSpin->setSingleStep(0.001); m_offsetSpin->setFixedWidth(140);
+    fctRow->addWidget(m_offsetSpin);
+    fctRow->addStretch();
+    fgl->addLayout(fctRow);
+    m_mapScaleFormula = new QLabel();
+    m_mapScaleFormula->setWordWrap(true);
+    m_mapScaleFormula->setTextFormat(Qt::RichText);
+    m_mapScaleFormula->setStyleSheet("color:#8b949e; font-family:Consolas;");
+    fgl->addWidget(m_mapScaleFormula);
+    fctGroup->setToolTip(tr("Enable map scaling. EPROM means the stored raw cell value. "
+                             "Normal: physical = raw × factor + offset. Disabled: physical = raw."));
     fl->addRow(fctGroup);
 
     fl->addRow(makeSeparator());
@@ -551,6 +570,7 @@ QWidget *MapPropertiesDialog::buildAxisTab(bool isX)
     auto *mirrorRow = new QHBoxLayout();
     QCheckBox *&mirrorCheck = isX ? m_xMirrorCheck : m_yMirrorCheck;
     mirrorCheck = new QCheckBox(tr("Mirror map"));
+    mirrorCheck->setToolTip(tr("Reverse display and traversal order for this axis without rearranging stored cells."));
     auto *searchBtn   = new QPushButton(tr("Search axis…"));
     mirrorRow->addWidget(mirrorCheck);
     mirrorRow->addStretch();
@@ -566,11 +586,12 @@ QWidget *MapPropertiesDialog::buildAxisTab(bool isX)
     // Checkboxes row
     auto *chkRow = new QHBoxLayout();
     signCheck = new QCheckBox(tr("Sign"));
-    recipCheck = new QCheckBox(tr("Reciprocal (1/x)"));
+    recipCheck = new QCheckBox(tr("Reciprocal formula"));
+    signCheck->setToolTip(tr("Interpret axis values as signed integers instead of unsigned integers."));
+    recipCheck->setToolTip(tr("Use reciprocal axis scaling: physical = factor / (raw + PreOffset) + offset."));
     reverseCheck = new QCheckBox(tr("Reverse direction"));
+    reverseCheck->setToolTip(tr("Reverse display and traversal order for this axis without rearranging stored cells."));
     chkRow->addWidget(signCheck);
-    chkRow->addSpacing(12);
-    chkRow->addWidget(recipCheck);
     chkRow->addSpacing(12);
     chkRow->addWidget(reverseCheck);
     chkRow->addStretch();
@@ -579,38 +600,55 @@ QWidget *MapPropertiesDialog::buildAxisTab(bool isX)
     fl->addRow(makeSeparator());
 
     // Factor / offset
-    auto *fctGroup = new QGroupBox(tr("Factor, offset"));
+    QGroupBox *&scalingGroup = isX ? m_xScalingGroup : m_yScalingGroup;
+    QLabel *&scaleOp1 = isX ? m_xScaleOp1 : m_yScaleOp1;
+    QLabel *&scalePreOpen = isX ? m_xScalePreOpen : m_yScalePreOpen;
+    QLabel *&scalePreClose = isX ? m_xScalePreClose : m_yScalePreClose;
+    QLabel *&scaleOffsetOp = isX ? m_xScaleOffsetOp : m_yScaleOffsetOp;
+    scalingGroup = new QGroupBox(tr("Factor, offset"));
+    auto *fctGroup = scalingGroup;
+    fctGroup->setCheckable(true);
     auto *fgl = new QVBoxLayout(fctGroup);
     fgl->setSpacing(4);
+    fgl->addWidget(recipCheck);
 
-    auto *fctRow = new QHBoxLayout();
     factorSpin = new CompactDoubleSpinBox();
     factorSpin->setRange(-1e9, 1e9); factorSpin->setDecimals(12);
     factorSpin->setSingleStep(0.001); factorSpin->setFixedWidth(140);
-    fctRow->addWidget(factorSpin);
-    fctRow->addWidget(new QLabel("× EPROM"));
-    fctRow->addStretch();
-    fgl->addLayout(fctRow);
-
-    auto *offRow = new QHBoxLayout();
     offsetSpin = new CompactDoubleSpinBox();
     offsetSpin->setRange(-1e9, 1e9); offsetSpin->setDecimals(12);
     offsetSpin->setSingleStep(0.001); offsetSpin->setFixedWidth(140);
-    offRow->addWidget(new QLabel(tr("Value =")));
-    offRow->addSpacing(8);
-    offRow->addWidget(new QLabel("+"));
-    offRow->addWidget(offsetSpin);
-    offRow->addStretch();
-    fgl->addLayout(offRow);
-
-    auto *preRow = new QHBoxLayout();
-    preRow->addWidget(new QLabel(tr("PreOffset (1/x):")));
     preOffsetSpin = new CompactDoubleSpinBox();
     preOffsetSpin->setRange(-1e9, 1e9); preOffsetSpin->setDecimals(12);
     preOffsetSpin->setSingleStep(0.001); preOffsetSpin->setFixedWidth(140);
-    preRow->addWidget(preOffsetSpin);
-    preRow->addStretch();
-    fgl->addLayout(preRow);
+
+    auto *fctRow = new QHBoxLayout();
+    auto *valueLbl = new QLabel(tr("Value ="));
+    valueLbl->setStyleSheet("color:#8b949e;");
+    scaleOp1 = new QLabel("×");
+    scalePreOpen = new QLabel(" + ");
+    scalePreClose = new QLabel(" ) ");
+    scaleOffsetOp = new QLabel("+");
+    fctRow->addWidget(valueLbl);
+    fctRow->addSpacing(8);
+    fctRow->addWidget(factorSpin);
+    fctRow->addWidget(scaleOp1);
+    fctRow->addWidget(new QLabel("EPROM"));
+    fctRow->addWidget(scalePreOpen);
+    fctRow->addWidget(preOffsetSpin);
+    fctRow->addWidget(scalePreClose);
+    fctRow->addWidget(scaleOffsetOp);
+    fctRow->addWidget(offsetSpin);
+    fctRow->addStretch();
+    fgl->addLayout(fctRow);
+    QLabel *&scaleFormula = isX ? m_xScaleFormula : m_yScaleFormula;
+    scaleFormula = new QLabel();
+    scaleFormula->setWordWrap(true);
+    scaleFormula->setTextFormat(Qt::RichText);
+    scaleFormula->setStyleSheet("color:#8b949e; font-family:Consolas;");
+    fgl->addWidget(scaleFormula);
+    fctGroup->setToolTip(tr("Enable axis scaling. EPROM means the stored raw axis value. "
+                             "Normal: physical = raw × factor + offset. Disabled: physical = raw."));
     fl->addRow(fctGroup);
 
     // Precision
@@ -677,10 +715,16 @@ void MapPropertiesDialog::populateMap()
     // OLS convention: show file offset of where map DATA starts
     m_addrEdit->setText(QString("%1").arg(m.address + m.mapDataOffset, 0, 16).toUpper());
 
-    // Type combo
-    int typeIdx = m_typeCombo->findText(m.type);
+    // Type combo. Value blocks remain a supported internal A2L type, but are
+    // only shown when an imported/legacy map actually uses one.
+    int typeIdx = m_typeCombo->findData(m.type);
+    if (typeIdx < 0 && m.type == QStringLiteral("VAL_BLK")) {
+        m_typeCombo->addItem(tr("Value Block"), QStringLiteral("VAL_BLK"));
+        typeIdx = m_typeCombo->findData(m.type);
+    }
+    if (typeIdx < 0) typeIdx = m_typeCombo->findData(QStringLiteral("VALUE"));
     m_typeCombo->setCurrentIndex(typeIdx >= 0 ? typeIdx : 0);
-    m_lastType = m_typeCombo->currentText();
+    m_lastType = m_typeCombo->currentData().toString();
 
     m_colsSpin->setValue(m.dimensions.x);
     m_rowsSpin->setValue(m.dimensions.y);
@@ -720,16 +764,20 @@ void MapPropertiesDialog::populateMap()
     m_preOffsetSpin->setValue(pre);
     m_precSpin->setValue(precisionFromFormat(m.scaling));
     if (m_recipCheck) m_recipCheck->setChecked(recip);
+    if (m_mapScalingGroup)
+        m_mapScalingGroup->setChecked(m.hasScaling || recip);
     const bool editable = !m_mapScalingLocked;
     m_factorSpin->setEnabled(editable);
     m_offsetSpin->setEnabled(editable);
     m_preOffsetSpin->setEnabled(editable);
     if (m_recipCheck) m_recipCheck->setEnabled(editable);
+    updateScalingWidgets();
 }
 
 void MapPropertiesDialog::populateAxis(bool isX)
 {
     const AxisInfo &ax = isX ? m_result.xAxis : m_result.yAxis;
+    QGroupBox *scalingGroup = isX ? m_xScalingGroup : m_yScalingGroup;
 
     QLineEdit      *descEdit   = isX ? m_xDescEdit   : m_yDescEdit;
     QLineEdit      *unitEdit   = isX ? m_xUnitEdit   : m_yUnitEdit;
@@ -788,11 +836,14 @@ void MapPropertiesDialog::populateAxis(bool isX)
     if (preOffsetSpin) preOffsetSpin->setValue(pre);
     precSpin->setValue(precisionFromFormat(ax.scaling));
     if (recipCheck) recipCheck->setChecked(recip);
+    if (scalingGroup)
+        scalingGroup->setChecked(ax.hasScaling || recip);
     const bool editable = !locked;
     factorSpin->setEnabled(editable);
     offsetSpin->setEnabled(editable);
     if (preOffsetSpin) preOffsetSpin->setEnabled(editable);
     if (recipCheck) recipCheck->setEnabled(editable);
+    updateScalingWidgets();
 }
 
 void MapPropertiesDialog::populateComment()
@@ -823,9 +874,8 @@ void MapPropertiesDialog::collectMap()
     }
 
     // Type
-    const QString t = m_typeCombo->currentText();
-    if (t == "MAP" || t == "CURVE" || t == "VALUE" || t == "VAL_BLK")
-        m_result.type = t;
+    const QString t = m_typeCombo->currentData().toString();
+    if (!t.isEmpty()) m_result.type = t;
 
     m_result.dimensions.x = m_colsSpin->value();
     m_result.dimensions.y = m_rowsSpin->value();
@@ -845,7 +895,7 @@ void MapPropertiesDialog::collectMap()
     if (m_numFmtCombo)
         m_result.displayRadix = (m_numFmtCombo->currentIndex() == 1) ? 16
                               : (m_numFmtCombo->currentIndex() == 2) ? 2 : 10;
-    if (!m_mapScalingLocked) {
+    if (!m_mapScalingLocked && m_mapScalingGroup && m_mapScalingGroup->isChecked()) {
         const double factor = m_factorSpin->value();
         const double offset = m_offsetSpin->value();
         const double pre    = m_preOffsetSpin ? m_preOffsetSpin->value() : 0.0;
@@ -869,6 +919,9 @@ void MapPropertiesDialog::collectMap()
                                     : CompuMethod::Type::Identical;
             m_result.hasScaling = (m_result.scaling.type != CompuMethod::Type::Identical);
         }
+    } else if (!m_mapScalingLocked) {
+        m_result.scaling.type = CompuMethod::Type::Identical;
+        m_result.hasScaling = false;
     }
 }
 
@@ -890,6 +943,7 @@ void MapPropertiesDialog::collectAxis(bool isX)
     QDoubleSpinBox *offsetSpin = isX ? m_xOffsetSpin : m_yOffsetSpin;
     QDoubleSpinBox *preOffsetSpin = isX ? m_xPreOffsetSpin : m_yPreOffsetSpin;
     QSpinBox       *precSpin   = isX ? m_xPrecSpin   : m_yPrecSpin;
+    QGroupBox       *scalingGroup = isX ? m_xScalingGroup : m_yScalingGroup;
 
     ax.inputName     = descEdit->text().trimmed();
     ax.scaling.unit  = unitEdit->text().trimmed();
@@ -912,7 +966,7 @@ void MapPropertiesDialog::collectAxis(bool isX)
     ax.reverse    = reverseCheck && reverseCheck->isChecked();
 
     const bool &locked = isX ? m_xScalingLocked : m_yScalingLocked;
-    if (!locked) {
+    if (!locked && scalingGroup && scalingGroup->isChecked()) {
         const double factor = factorSpin->value();
         const double offset = offsetSpin->value();
         const double pre    = preOffsetSpin ? preOffsetSpin->value() : 0.0;
@@ -935,6 +989,9 @@ void MapPropertiesDialog::collectAxis(bool isX)
                               : CompuMethod::Type::Identical;
             ax.hasScaling = (ax.scaling.type != CompuMethod::Type::Identical);
         }
+    } else if (!locked) {
+        ax.scaling.type = CompuMethod::Type::Identical;
+        ax.hasScaling = false;
     }
 }
 
@@ -946,26 +1003,92 @@ void MapPropertiesDialog::collectComment()
 void MapPropertiesDialog::onTypeChanged()
 {
     if (!m_typeCombo) return;
-    const QString now = m_typeCombo->currentText();
-    const bool wasTwoD = (m_lastType == QStringLiteral("MAP")
-                          || m_lastType == QStringLiteral("2D Inverse"));
-    const bool isTwoD  = (now == QStringLiteral("MAP")
-                          || now == QStringLiteral("2D Inverse"));
-    // WinOLS swaps the two component axes (interpretation) when toggling
-    // 2D <-> 2D Inverse.  romHEX stores the transpose instead: swap both the
-    // axis data and the dimensions so the point counts stay consistent.
-    if (now != m_lastType && wasTwoD && isTwoD) {
-        std::swap(m_result.xAxis, m_result.yAxis);
-        std::swap(m_result.dimensions.x, m_result.dimensions.y);
-        {
-            QSignalBlocker b1(m_colsSpin), b2(m_rowsSpin);
-            m_colsSpin->setValue(m_result.dimensions.x);
-            m_rowsSpin->setValue(m_result.dimensions.y);
-        }
-        populateAxis(true);
-        populateAxis(false);
-    }
+    const QString now = m_typeCombo->currentData().toString();
+    // MAP_INVERSE changes which axis is interpreted as columns/rows. The
+    // dimensions, raw cell order, and stored axis objects remain unchanged.
     m_lastType = now;
+}
+
+void MapPropertiesDialog::updateScalingWidgets()
+{
+    auto update = [](QGroupBox *group, QCheckBox *recip, QDoubleSpinBox *factor,
+                     QDoubleSpinBox *offset, QDoubleSpinBox *pre,
+                     QLabel *op1, QLabel *preOpen, QLabel *preClose,
+                     QLabel *offsetOp, QLabel *formula, bool locked) {
+        if (!group) return;
+        const bool enabled = group->isChecked() && !locked;
+        const bool reciprocal = group->isChecked() && recip && recip->isChecked();
+        group->setEnabled(!locked);
+        if (recip) recip->setEnabled(!locked && group->isChecked());
+        if (factor) factor->setEnabled(enabled);
+        if (offset) offset->setEnabled(enabled);
+        if (pre) pre->setEnabled(enabled && reciprocal);
+        if (op1) op1->setText(reciprocal ? QStringLiteral("/") : QStringLiteral("×"));
+        if (preOpen) {
+            preOpen->setText(reciprocal ? QStringLiteral("(") : QString());
+            preOpen->setVisible(reciprocal);
+        }
+        if (preClose) {
+            preClose->setText(reciprocal ? QStringLiteral(")") : QString());
+            preClose->setVisible(reciprocal);
+        }
+        if (pre) pre->setVisible(reciprocal);
+        if (offsetOp) offsetOp->setText(QStringLiteral("+"));
+        if (formula) {
+            const double f = factor ? factor->value() : 1.0;
+            const double o = offset ? offset->value() : 0.0;
+            const double p = pre ? pre->value() : 0.0;
+            QString text;
+            if (!group->isChecked()) {
+                text = QObject::tr("Current conversion: physical = raw");
+            } else if (reciprocal && reciprocal) {
+                const QString factorText = QString::number(f, 'g', 12);
+                const QString preText = QString::number(p, 'g', 12);
+                const QString offsetText = QString::number(o, 'g', 12);
+                text = QObject::tr("Current conversion: physical = "
+                                   "<table cellspacing=0 cellpadding=0><tr>"
+                                   "<td><table cellspacing=0 cellpadding=0>"
+                                   "<tr><td align=center>%1</td></tr>"
+                                   "<tr><td><hr></td></tr>"
+                                   "<tr><td align=center>(raw + %2)</td></tr></table></td>"
+                                   "<td valign=middle>&nbsp;+ %3</td></tr></table>")
+                    .arg(factorText, preText, offsetText);
+            } else {
+                text = QObject::tr("Current conversion: physical = raw × %1 + %2")
+                    .arg(QString::number(f, 'g', 12))
+                    .arg(QString::number(o, 'g', 12));
+            }
+            const double rawExample = 1000.0;
+            const double denominator = rawExample + p;
+            if (group->isChecked() && reciprocal && qFuzzyIsNull(denominator)) {
+                text += QObject::tr("<br>Example unavailable: raw + PreOffset = 0.");
+                formula->setStyleSheet("color:#f85149; font-family:Consolas;");
+            } else {
+                const double physical = !group->isChecked() ? rawExample
+                    : (reciprocal ? f / denominator + o : rawExample * f + o);
+                text += QObject::tr("<br>Example: raw 1000 → physical %1")
+                    .arg(QString::number(physical, 'g', 12));
+                formula->setStyleSheet("color:#8b949e; font-family:Consolas;");
+            }
+            formula->setText(text);
+            formula->setToolTip(QObject::tr("This preview shows the exact raw-to-physical formula. "
+                                             "Raw is the stored EPROM cell value. Reciprocal mode uses "
+                                             "factor / (raw + PreOffset) + offset."));
+        }
+    };
+
+    update(m_mapScalingGroup, m_recipCheck, m_factorSpin, m_offsetSpin,
+           m_preOffsetSpin, m_mapScaleOp1, m_mapScalePreOpen,
+           m_mapScalePreClose, m_mapScaleOffsetOp, m_mapScaleFormula,
+           m_mapScalingLocked);
+    update(m_xScalingGroup, m_xRecipCheck, m_xFactorSpin, m_xOffsetSpin,
+           m_xPreOffsetSpin, m_xScaleOp1, m_xScalePreOpen,
+           m_xScalePreClose, m_xScaleOffsetOp, m_xScaleFormula,
+           m_xScalingLocked);
+    update(m_yScalingGroup, m_yRecipCheck, m_yFactorSpin, m_yOffsetSpin,
+           m_yPreOffsetSpin, m_yScaleOp1, m_yScalePreOpen,
+           m_yScalePreClose, m_yScaleOffsetOp, m_yScaleFormula,
+           m_yScalingLocked);
 }
 
 void MapPropertiesDialog::deriveTypeFromDims()
@@ -976,7 +1099,7 @@ void MapPropertiesDialog::deriveTypeFromDims()
     const QString derived = (cols <= 1 && rows <= 1) ? QStringLiteral("VALUE")
                           : (rows <= 1)              ? QStringLiteral("CURVE")
                                                      : QStringLiteral("MAP");
-    const int idx = m_typeCombo->findText(derived);
+    const int idx = m_typeCombo->findData(derived);
     if (idx >= 0 && m_typeCombo->currentIndex() != idx) {
         QSignalBlocker block(m_typeCombo);
         m_typeCombo->setCurrentIndex(idx);
@@ -989,9 +1112,9 @@ bool MapPropertiesDialog::axisShown(bool isX) const
     // be one- or two-dimensional.  WinOLS types:
     //   VALUE                single value     -> no axes
     //   CURVE                one-dimensional  -> one axis (the X / Stuetz axis)
-    //   MAP / 2D Inverse     two-dimensional  -> both axes
-    // Everything else (VAL_BLK / 3D / unknown) is treated as two-dimensional.
-    const QString t = m_typeCombo ? m_typeCombo->currentText() : m_result.type;
+    //   MAP / MAP_INVERSE     two-dimensional  -> both axes
+    // Value blocks and unknown types are treated as two-dimensional.
+    const QString t = m_typeCombo ? m_typeCombo->currentData().toString() : m_result.type;
     if (t == QStringLiteral("VALUE"))
         return false;
     if (t == QStringLiteral("CURVE"))

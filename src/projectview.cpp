@@ -23,6 +23,14 @@
 #include <climits>
 #include <cstring>
 
+namespace {
+MapInfo mapFor3dView(MapInfo map)
+{
+    if (isInverseMapType(map)) std::swap(map.xAxis, map.yAxis);
+    return map;
+}
+}
+
 ProjectView::ProjectView(QWidget *parent)
     : QWidget(parent)
 {
@@ -339,7 +347,7 @@ void ProjectView::loadProject(Project *project)
                               + uint64_t(m_selectedMap.cellDataLength());
         if (m_map3d && m_selectedMap.cellDataLength() > 0
             && start < mapEnd && end > int(mapStart))
-            m_map3d->showMap(m_project->currentData, m_selectedMap);
+             m_map3d->showMap(m_project->currentData, mapFor3dView(m_selectedMap));
     });
     connect(project, &Project::versionsChanged,
             this, &ProjectView::rebuildVersionCombo);
@@ -666,7 +674,7 @@ void ProjectView::switchView(int index)
     }
     if (index == 2 && m_selectedMap.dimensions.x > 0 && m_project) {
         m_map3d->setOriginalData(m_project->originalData);
-        m_map3d->showMap(m_project->currentData, m_selectedMap);
+        m_map3d->showMap(m_project->currentData, mapFor3dView(m_selectedMap));
     }
 }
 

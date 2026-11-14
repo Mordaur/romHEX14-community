@@ -25,11 +25,15 @@ static void testTypeEnum()
     CHECK(mapTypeFromWinOlsEnum(2) == "VALUE", "'2' -> VALUE");
     CHECK(mapTypeFromWinOlsEnum(3) == "CURVE", "'3' -> CURVE");
     CHECK(mapTypeFromWinOlsEnum(4) == "MAP",   "'4' -> MAP");
-    CHECK(mapTypeFromWinOlsEnum(5) == "2D Inverse", "'5' -> 2D Inverse");
+    CHECK(mapTypeFromWinOlsEnum(5) == "MAP_INVERSE", "'5' -> MAP_INVERSE");
     CHECK(mapTypeFromWinOlsEnum(0) == "VALUE", "unknown -> VALUE");
     CHECK(mapTypeToWinOlsEnum("VALUE") == 2 && mapTypeToWinOlsEnum("CURVE") == 3
-          && mapTypeToWinOlsEnum("MAP") == 4 && mapTypeToWinOlsEnum("2D Inverse") == 5,
+          && mapTypeToWinOlsEnum("MAP") == 4 && mapTypeToWinOlsEnum("MAP_INVERSE") == 5,
           "type <-> enum round-trip");
+    // Pre-rename spelling still present in old .rx14proj files and JSON input.
+    // Project load normalises it to MAP; this guard keeps direct lookups sane.
+    CHECK(mapTypeToWinOlsEnum("2D Inverse") == 5,
+          "legacy '2D Inverse' -> eZweiInv");
 }
 
 static void testReversedAxisIndex()
@@ -70,6 +74,14 @@ static void testDefaults()
     CHECK(m.displayRadix == 10, "map radix defaults to 10");
     AxisInfo ax;
     CHECK(!ax.reverse && ax.radix == 10, "axis reverse off, radix 10");
+
+    MapInfo inverse;
+    inverse.type = QStringLiteral("MAP_INVERSE");
+    inverse.xAxis.inputName = QStringLiteral("row-axis");
+    inverse.yAxis.inputName = QStringLiteral("column-axis");
+    CHECK(mapColumnAxis(inverse).inputName == "column-axis"
+          && mapRowAxis(inverse).inputName == "row-axis",
+          "MAP_INVERSE swaps effective axis roles without changing storage");
 }
 
 int main(int argc, char **argv)

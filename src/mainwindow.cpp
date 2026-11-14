@@ -4974,7 +4974,7 @@ void MainWindow::actImportOlsProject()
 {
     QString path = QFileDialog::getOpenFileName(this,
         tr("Import WinOLS Project"), {},
-        tr("WinOLS files (*.ols *.kp);;All files (*)"));
+        tr("WinOLS project files (*.ols);;All files (*)"));
     if (path.isEmpty()) return;
 
     QFile f(path);
@@ -4986,7 +4986,7 @@ void MainWindow::actImportOlsProject()
     f.close();
 
     // Import via the structured pipeline
-    ols::OlsImportResult result = ols::OlsImporter::importFromBytes(fileData);
+    ols::OlsImportResult result = ols::OlsImporter::importFromBytes(fileData, path);
     if (!result.error.isEmpty()) {
         QMessageBox::critical(this, tr("Import Error"), result.error);
         return;
@@ -6847,7 +6847,7 @@ void MainWindow::actProjectManager()
         QByteArray fileData = f.readAll();
         f.close();
         ols::OlsImportResult result =
-            ols::OlsImporter::importFromBytes(fileData);
+            ols::OlsImporter::importFromBytes(fileData, path);
         if (!result.error.isEmpty()) {
             QMessageBox::critical(this, tr("Import Error"), result.error);
             return;
@@ -8250,7 +8250,7 @@ void MainWindow::actFindSimilarFiles()
         step.restart();
         ols::OlsImportResult result;
         try {
-            result = ols::OlsImporter::importFromBytes(fileData);
+            result = ols::OlsImporter::importFromBytes(fileData, path);
         } catch (const std::exception &e) {
             qCCritical(catFind) << "  importFromBytes threw:" << e.what();
             QMessageBox::critical(this, tr("Import error"),
@@ -8309,7 +8309,7 @@ void MainWindow::actFindSimilarFiles()
             return;
         }
         ols::OlsImportResult result;
-        try { result = ols::OlsImporter::importFromBytes(fileData); }
+        try { result = ols::OlsImporter::importFromBytes(fileData, path); }
         catch (const std::exception &e) {
             QMessageBox::critical(this, tr("Import error"),
                 tr("OLS import threw: %1").arg(QString::fromUtf8(e.what())));
@@ -11562,7 +11562,7 @@ bool MainWindow::debugTakeScreenshot(const QString &target,
         return false;
     }
 
-    const QString dir = QStringLiteral("D:/rx14-debug/screenshots");
+    const QString dir = debugArtifactDir() + "/screenshots";
     QDir().mkpath(dir);
     const QString tag = target.isEmpty() ? QStringLiteral("main")
                                          : QString(target).replace(':','_');

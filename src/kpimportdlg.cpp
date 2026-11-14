@@ -498,25 +498,27 @@ void KPImportDlg::buildUi(const KPVehicleInfo &info, const QVector<MapInfo> &map
     root->addWidget(markGroup);
 
     // ── 7. Map table ─────────────────────────────────────────────────────────
-    m_table = new QTableWidget(maps.size(), 8, this);
-    m_table->setHorizontalHeaderLabels({tr(""), tr("Name"), tr("Type"),
-                                        tr("Address"), tr("Size"), tr("Unit"),
-                                        tr("Folder"), tr("Description")});
+    m_table = new QTableWidget(maps.size(), 9, this);
+    m_table->setHorizontalHeaderLabels({tr(""), tr("Name"), tr("Technical ID"),
+                                        tr("Type"), tr("Address"), tr("Size"),
+                                        tr("Unit"), tr("Folder"), tr("Description")});
     m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
     m_table->setColumnWidth(0, 28);
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
     m_table->setColumnWidth(1, 180);
-    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
-    m_table->setColumnWidth(2, 45);
+    m_table->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
+    m_table->setColumnWidth(2, 180);
     m_table->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Fixed);
-    m_table->setColumnWidth(3, 90);
+    m_table->setColumnWidth(3, 45);
     m_table->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Fixed);
-    m_table->setColumnWidth(4, 70);
+    m_table->setColumnWidth(4, 90);
     m_table->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Fixed);
-    m_table->setColumnWidth(5, 65);
-    m_table->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Interactive);
-    m_table->setColumnWidth(6, 110);
-    m_table->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Stretch);
+    m_table->setColumnWidth(5, 70);
+    m_table->horizontalHeader()->setSectionResizeMode(6, QHeaderView::Fixed);
+    m_table->setColumnWidth(6, 65);
+    m_table->horizontalHeader()->setSectionResizeMode(7, QHeaderView::Interactive);
+    m_table->setColumnWidth(7, 110);
+    m_table->horizontalHeader()->setSectionResizeMode(8, QHeaderView::Stretch);
     m_table->verticalHeader()->setVisible(false);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -574,13 +576,14 @@ void KPImportDlg::buildUi(const KPVehicleInfo &info, const QVector<MapInfo> &map
         sizeItem->setToolTip(sizeToolTip);
 
         m_table->setItem(row, 1, makeItem(m.name));
-        m_table->setItem(row, 2, makeItem(typeLabel));
-        m_table->setItem(row, 3, makeItem(
+        m_table->setItem(row, 2, makeItem(m.id));
+        m_table->setItem(row, 3, makeItem(typeLabel));
+        m_table->setItem(row, 4, makeItem(
             QString("0x%1").arg(m.address, 6, 16, QChar('0')).toUpper()));
-        m_table->setItem(row, 4, sizeItem);
-        m_table->setItem(row, 5, makeItem(m.scaling.unit));
-        m_table->setItem(row, 6, makeItem(m.folderPath));
-        m_table->setItem(row, 7, makeItem(m.description));
+        m_table->setItem(row, 5, sizeItem);
+        m_table->setItem(row, 6, makeItem(m.scaling.unit));
+        m_table->setItem(row, 7, makeItem(m.folderPath));
+        m_table->setItem(row, 8, makeItem(m.description));
     }
 
     root->addWidget(m_table, 1);

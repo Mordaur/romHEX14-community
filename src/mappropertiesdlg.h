@@ -19,6 +19,7 @@
 #include "romdata.h"
 
 class QCloseEvent;
+class QGroupBox;
 
 class MapPropertiesDialog : public QDialog {
     Q_OBJECT
@@ -59,18 +60,19 @@ private:
     void collectComment();
 
     // Axis tabs follow the WinOLS map type alone: VALUE (single value) -> none,
-    // CURVE (one-dimensional) -> one axis, MAP / 2D Inverse / 3D -> both.  A 1x1
+    // CURVE (one-dimensional) -> one axis, MAP / MAP_INVERSE -> both.  A 1x1
     // grid can still be one- or two-dimensional; dimensions do not decide.
     bool axisShown(bool isX) const;
     void updateAxisTabVisibility();
 
     // WinOLS derives the map type from the grid when columns/rows are edited
     // (WinOLS_ParseMapPropertiesAndLayout): 1x1 -> VALUE, rows==1 -> CURVE,
-    // else MAP.  An explicitly chosen "2D Inverse" is overridden, as in WinOLS.
+    // else MAP.  An explicitly chosen MAP_INVERSE is overridden, as in WinOLS.
     void deriveTypeFromDims();
 
-    // WinOLS "2D Inverse": switching two-dimensional <-> 2D inverse swaps X/Y.
+    // WinOLS MAP_INVERSE: switch axis roles without mutating stored geometry.
     void onTypeChanged();
+    void updateScalingWidgets();
 
     int  precisionFromFormat(const CompuMethod &cm) const;
     QString formatFromPrecision(int prec) const;
@@ -103,6 +105,12 @@ private:
     QDoubleSpinBox   *m_offsetSpin     = nullptr;
     QDoubleSpinBox   *m_preOffsetSpin  = nullptr;
     QSpinBox         *m_precSpin       = nullptr;
+    QGroupBox        *m_mapScalingGroup = nullptr;
+    QLabel            *m_mapScaleOp1 = nullptr;
+    QLabel            *m_mapScalePreOpen = nullptr;
+    QLabel            *m_mapScalePreClose = nullptr;
+    QLabel            *m_mapScaleOffsetOp = nullptr;
+    QLabel            *m_mapScaleFormula = nullptr;
     bool              m_mapScalingLocked = false;   // general rational (not WinOLS-editable)
 
     // Tabs
@@ -127,6 +135,12 @@ private:
     QDoubleSpinBox   *m_xOffsetSpin    = nullptr;
     QDoubleSpinBox   *m_xPreOffsetSpin = nullptr;
     QSpinBox         *m_xPrecSpin      = nullptr;
+    QGroupBox        *m_xScalingGroup  = nullptr;
+    QLabel           *m_xScaleOp1      = nullptr;
+    QLabel           *m_xScalePreOpen  = nullptr;
+    QLabel           *m_xScalePreClose = nullptr;
+    QLabel           *m_xScaleOffsetOp = nullptr;
+    QLabel           *m_xScaleFormula  = nullptr;
     bool              m_xScalingLocked = false;
 
     // Y-Axis tab
@@ -146,6 +160,12 @@ private:
     QDoubleSpinBox   *m_yOffsetSpin    = nullptr;
     QDoubleSpinBox   *m_yPreOffsetSpin = nullptr;
     QSpinBox         *m_yPrecSpin      = nullptr;
+    QGroupBox        *m_yScalingGroup  = nullptr;
+    QLabel           *m_yScaleOp1      = nullptr;
+    QLabel           *m_yScalePreOpen  = nullptr;
+    QLabel           *m_yScalePreClose = nullptr;
+    QLabel           *m_yScaleOffsetOp = nullptr;
+    QLabel           *m_yScaleFormula  = nullptr;
     bool              m_yScalingLocked = false;
 
     // Comment tab

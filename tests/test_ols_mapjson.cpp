@@ -278,9 +278,9 @@ static void testWinOlsParityPrimitives()
     CHECK(mapTypeFromWinOlsEnum(2) == "VALUE", "'2' -> VALUE");
     CHECK(mapTypeFromWinOlsEnum(3) == "CURVE", "'3' -> CURVE");
     CHECK(mapTypeFromWinOlsEnum(4) == "MAP",   "'4' -> MAP");
-    CHECK(mapTypeFromWinOlsEnum(5) == "2D Inverse", "'5' -> 2D Inverse");
+    CHECK(mapTypeFromWinOlsEnum(5) == "MAP_INVERSE", "'5' -> MAP_INVERSE");
     CHECK(mapTypeToWinOlsEnum("VALUE") == 2 && mapTypeToWinOlsEnum("CURVE") == 3
-          && mapTypeToWinOlsEnum("MAP") == 4 && mapTypeToWinOlsEnum("2D Inverse") == 5,
+          && mapTypeToWinOlsEnum("MAP") == 4 && mapTypeToWinOlsEnum("MAP_INVERSE") == 5,
           "type <-> enum round-trip");
 
     // WinOLS reciprocal: physical = factor/(raw + preOffset) + offset.
