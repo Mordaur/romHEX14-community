@@ -22,6 +22,7 @@
 #include "mainwindow.h"
 #include "uiscale.h"
 #include "logger.h"
+#include "debug/DebugLog.h"
 #include "version.h"
 #include "appconfig.h"
 #include "uiwidgets.h"
@@ -261,9 +262,10 @@ int main(int argc, char *argv[])
     // Must be initialised before QApplication so it can catch early Qt messages.
     {
 #ifdef RX14_DEBUG_RPC
-        // Debug build: log to D:\rx14-debug so the dev workspace doesn't fill
-        // up the C: drive.  The directory is created on first write.
-        QString logPath = QStringLiteral("D:/rx14-debug/rx14.log");
+        // Debug build: log into the debug artefact dir (RX14_DEBUG_DIR or the
+        // generic data dir) so the source tree is never polluted. The directory
+        // is created on first write.
+        QString logPath = debugArtifactDir() + "/rx14.log";
 #else
         QString logDir = QStandardPaths::writableLocation(
                              QStandardPaths::AppDataLocation);
@@ -387,8 +389,8 @@ int main(int argc, char *argv[])
     // Re-init logger now that QStandardPaths works properly
     {
 #ifdef RX14_DEBUG_RPC
-        // Debug build keeps the D:\rx14-debug path set above.
-        QString logPath = QStringLiteral("D:/rx14-debug/rx14.log");
+        // Debug build keeps the artefact-dir path set above.
+        QString logPath = debugArtifactDir() + "/rx14.log";
 #else
         QString logPath = QStandardPaths::writableLocation(
                               QStandardPaths::AppDataLocation) + "/rx14.log";

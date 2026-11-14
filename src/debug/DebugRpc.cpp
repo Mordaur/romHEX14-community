@@ -194,7 +194,8 @@ QJsonObject DebugRpc::cmdHelp(const QJsonObject &)
     QJsonArray cmds;
     cmds.append("ping                       — connectivity check");
     cmds.append("state                      — full UI snapshot (projects/MDI/sync/scroll)");
-    cmds.append("screenshot {target?}       — PNG to D:/rx14-debug/screenshots; target ∈ {main,active,subwindow:N}");
+    cmds.append(QStringLiteral("screenshot {target?}       — PNG to %1/screenshots; target ∈ {main,active,subwindow:N}")
+                    .arg(debugArtifactDir()));
     cmds.append("action {trigger}           — trigger named QAction (m_actSyncCursors, m_actCompare, ...)");
     cmds.append("scroll {target,sub,value}  — set scroll; target ∈ {hex,wave}; sub = subwindow index; value = row|byteOffset");
     cmds.append("switch_view {sub,index}    — set ProjectView stack index (0=Text/Hex, 1=2D/Wave, 2=3D, ...)");

@@ -70,3 +70,7 @@ analysis/
 
 # Local bug tracking / scratch tickets — never commit
 .scratch/
+
+# Local tool state, symlinked to the project root — never commit
+.serena
+.agents
