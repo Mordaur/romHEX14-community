@@ -40,10 +40,8 @@ void putFolder(QByteArray &bytes, uint32_t id, uint32_t parent,
     const bool legacyString = schema < 439;
     putString(bytes, name, legacyString);
     if (schema >= 476) {
-        if (schema >= 345) {
-            putU32(bytes, 0x11);
-            putU32(bytes, 0x22);
-        }
+        putU32(bytes, 0x11);
+        putU32(bytes, 0x22);
         putU32(bytes, 0);
     }
 

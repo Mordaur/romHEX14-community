@@ -104,7 +104,8 @@ void RomOverviewBar::paintEvent(QPaintEvent *)
         if (len <= 0) len = mi.dataSize;
 
         QColor col;
-        if (mi.type == QStringLiteral("MAP"))
+        if (mi.type == QStringLiteral("MAP")
+            || mi.type == QStringLiteral("MAP_INVERSE"))
             col = QColor(0x23, 0x86, 0x36, 220);   // green
         else if (mi.type == QStringLiteral("CURVE"))
             col = QColor(0x1f, 0x6f, 0xeb, 220);   // blue
@@ -538,7 +539,8 @@ void KPImportDlg::buildUi(const KPVehicleInfo &info, const QVector<MapInfo> &map
         if (m.type == QStringLiteral("CURVE")) {
             bg = colCurve;
             typeLabel = QStringLiteral("C");
-        } else if (m.type == QStringLiteral("MAP")) {
+        } else if (m.type == QStringLiteral("MAP")
+                   || m.type == QStringLiteral("MAP_INVERSE")) {
             bg = colMap;
             typeLabel = QStringLiteral("M");
         } else {

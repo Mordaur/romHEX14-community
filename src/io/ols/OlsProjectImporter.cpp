@@ -8,7 +8,6 @@
 #include "OlsProjectImporter.h"
 #include "CArchiveReader.h"
 #include "OlsHeader.h"
-#include "OlsMagicScanner.h"
 #include "OlsProjectMetadata.h"
 #include "OlsVersionDirectory.h"
 #include "OlsRomExtractor.h"
@@ -42,8 +41,6 @@ OlsImportResult OlsProjectImporter::importFromBytes(const QByteArray &fileData)
     }
 
     int schema = static_cast<int>(fmtVer);
-
-    MagicAnchors anchors = OlsMagicScanner::scan(fileData, 1008);
 
     qsizetype metadataStart = (fmtVer >= 0xf6) ? 0x18 : 0x14;
     try {
