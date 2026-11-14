@@ -1442,7 +1442,11 @@ void MapEditorView::buildTable()
     }
 
     // Stats label
-    auto fmtN = [&](double v) { return scaled ? cm.formatValue(v) : QString::number(uint32_t(v)); };
+    auto fmtN = [&](double v) {
+        CodecResult r;
+        r.physicalValue = v;
+        return MapValueCodec::formatPhysical(r, m_map);
+    };
     m_statsLabel->setText(
         tr("Rows: %1  Cols: %2  Min: %3  Max: %4  Range: %5%6")
             .arg(rows).arg(cols)
@@ -1493,7 +1497,13 @@ void MapEditorView::buildTable()
             return ax.ptsSigned ? QString::number(iv, ax.radix).toUpper()
                                 : QString::number(static_cast<quint64>(iv), ax.radix).toUpper();
         }
-        return ax.hasScaling ? ax.scaling.formatValue(phys) : QString::number(int(phys));
+        if (ax.hasScaling) {
+            if (!ax.scaling.format.isEmpty()) return ax.scaling.formatValue(phys);
+            const bool axisFloat = ax.ptsDataType == 6 || ax.ptsDataType == 7
+                || ax.ptsDataType == 12 || ax.ptsDataType == 13;
+            return QString::number(phys == 0.0 ? 0.0 : phys, 'f', axisFloat ? 2 : 0);
+        }
+        return QString::number(int(phys));
     };
 
     const auto *origRaw = reinterpret_cast<const uint8_t*>(m_originalData.constData());

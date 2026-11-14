@@ -146,7 +146,8 @@ int MapPropertiesDialog::precisionFromFormat(const CompuMethod &cm) const
 
 QString MapPropertiesDialog::formatFromPrecision(int prec) const
 {
-    return QString("%1.%2f").arg(1).arg(prec);
+    // printf-compatible template, matching WinOLS' "%.<n>f".
+    return QStringLiteral("%.%1f").arg(prec);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

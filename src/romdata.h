@@ -81,6 +81,7 @@ struct CompuMethod {
     }
 
     QString formatValue(double phys) const {
+        if (phys == 0.0) phys = 0.0;   // normalise -0
         int prec = 2;
         bool isFloat = true;
         if (!format.isEmpty()) {
@@ -91,12 +92,6 @@ struct CompuMethod {
                 prec = format.mid(dot+1, end-dot-1).toInt();
             }
             isFloat = format.contains('f') || format.contains('e');
-        } else if (type == Type::Linear && linA != 0.0 && linA != 1.0) {
-            // WinOLS automatic decimal precision heuristic:
-            // Derives precision using floor(-log10(|factor|)) capped at 3 decimal places.
-            double a = std::abs(linA);
-            int p = int(std::floor(-std::log10(a)));
-            prec = qBound(0, p, 3);
         }
         if (!isFloat && prec == 0)
             return QString::number((long long)phys);
