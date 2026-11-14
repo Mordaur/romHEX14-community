@@ -49,6 +49,9 @@ public:
     static QString formatRaw(const CodecResult &value, const MapInfo &map,
                              bool hexadecimal);
     static bool isFloatingPoint(const MapInfo &map);
+    // Resolve the host byte and bit for a logical bit-cell index (DataOrg 8/9).
+    static bool bitCellAddress(const MapInfo &map, qint64 cellIndex,
+                               uint32_t *byteOffset, int *bit);
     // Parse the text that formatPhysical() renders for a display radix (16/2).
     // Used when the Values view shows hex/binary so a prefilled cell can be
     // committed unchanged.

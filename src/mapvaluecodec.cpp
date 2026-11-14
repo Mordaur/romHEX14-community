@@ -169,6 +169,38 @@ bool MapValueCodec::isFloatingPoint(const MapInfo &map)
         || map.cellDataType == 12 || map.cellDataType == 13;
 }
 
+bool MapValueCodec::bitCellAddress(const MapInfo &map, qint64 cellIndex,
+                                   uint32_t *byteOffset, int *bit)
+{
+    if (map.cellDataType != 8 && map.cellDataType != 9) return false;
+    const qint64 base = qint64(map.cellDataStart());
+    const qint64 cellCount = qint64(qMax(1, map.dimensions.x))
+                           * qint64(qMax(1, map.dimensions.y));
+    if (cellIndex < 0 || cellIndex >= cellCount) return false;
+
+    int resolvedBit = 0;
+    qint64 byteIndex = base;
+    if (cellCount == 1) {
+        // Factor bit selector: 1 -> 0, 2 -> 1, ... 128 -> 7.
+        const double f = std::round(map.scaling.linA);
+        int idx = 0;
+        if (f >= 1.0 && f <= 128.0) {
+            const int v = int(f);
+            if ((v & (v - 1)) == 0)
+                while ((1 << idx) != v) ++idx;
+        }
+        resolvedBit = (map.cellDataType == 8) ? 7 - idx : idx;
+    } else {
+        byteIndex = base + cellIndex / 8;
+        const int pos = int(cellIndex & 7);
+        resolvedBit = (map.cellDataType == 9) ? pos : 7 - pos;
+    }
+    if (byteIndex < 0) return false;
+    if (byteOffset) *byteOffset = uint32_t(byteIndex);
+    if (bit) *bit = resolvedBit;
+    return true;
+}
+
 CodecResult MapValueCodec::decode(const QByteArray &data, uint32_t offset,
                                   const MapInfo &map, ByteOrder projectByteOrder)
 {
@@ -180,41 +212,21 @@ CodecResult MapValueCodec::decode(const QByteArray &data, uint32_t offset,
     // A 1x1 map uses the factor as the bit selector (native then resets the
     // factor to 1); multi-cell maps pack 8 bits per byte, row-major.
     if (map.cellDataType == 8 || map.cellDataType == 9) {
-        const qint64 base = qint64(map.cellDataStart());
+        const qint64 cellIndex = qint64(offset) - qint64(map.cellDataStart());
+        uint32_t byteOffset = 0;
+        int bit = 0;
+        if (!bitCellAddress(map, cellIndex, &byteOffset, &bit)
+            || int(byteOffset) >= data.size()) {
+            result.status = CodecStatus::InvalidRange;
+            result.message = statusMessage(result.status);
+            return result;
+        }
+        const quint8 byte = quint8(data.at(int(byteOffset)));
+        result.rawBits = (byte >> bit) & 1u;
+        result.rawBytes = data.mid(int(byteOffset), 1);
+        result.rawValue = double(result.rawBits);
         const qint64 cellCount = qint64(qMax(1, map.dimensions.x))
                                * qint64(qMax(1, map.dimensions.y));
-        const qint64 cellIndex = qint64(offset) - base;
-        if (cellIndex < 0 || cellIndex >= cellCount) {
-            result.status = CodecStatus::InvalidRange;
-            result.message = statusMessage(result.status);
-            return result;
-        }
-        int bit = 0;
-        qint64 byteIndex = base;
-        if (cellCount == 1) {
-            // Factor bit selector: 1 -> 0, 2 -> 1, ... 128 -> 7.
-            const double f = std::round(map.scaling.linA);
-            int idx = 0;
-            if (f >= 1.0 && f <= 128.0) {
-                const int v = int(f);
-                if ((v & (v - 1)) == 0)
-                    while ((1 << idx) != v) ++idx;
-            }
-            bit = (map.cellDataType == 8) ? 7 - idx : idx;
-        } else {
-            byteIndex = base + cellIndex / 8;
-            const int pos = int(cellIndex & 7);
-            bit = (map.cellDataType == 9) ? pos : 7 - pos;
-        }
-        if (byteIndex < 0 || byteIndex >= data.size()) {
-            result.status = CodecStatus::InvalidRange;
-            result.message = statusMessage(result.status);
-            return result;
-        }
-        const quint8 byte = quint8(data.at(int(byteIndex)));
-        result.rawBits = (byte >> bit) & 1u;
-        result.rawBytes = data.mid(int(byteIndex), 1);
-        result.rawValue = double(result.rawBits);
         double phys = result.rawValue;
         if (cellCount == 1) {
             // The factor was consumed as a selector; only the offset remains.
@@ -316,7 +328,7 @@ CodecResult MapValueCodec::rawToBytes(double raw, const MapInfo &map,
         // Bit writes need a read-modify-write of the host byte.  Refuse for
         // now instead of zeroing the neighbouring bits.
         result.status = CodecStatus::NonInvertible;
-        result.message = QObject::tr("Editing bit cells is not supported yet");
+        result.message = QObject::tr("Edit bit cells through the value editor");
         return result;
     }
     if (isFloatingPoint(map)) {

@@ -1666,6 +1666,27 @@ void MapEditorView::buildTable()
 // ═══════════════════════════════════════════════════════════════════════════════
 CellEdit MapEditorView::writeCell(int row, int col, double newPhys)
 {
+    // Bit cells need a read-modify-write of the host byte so the neighbouring
+    // packed bits survive.
+    if (m_map.cellDataType == 8 || m_map.cellDataType == 9) {
+        const int index = storageIndexFor(row, col);
+        uint32_t offset = 0;
+        int bit = 0;
+        if (index < 0
+            || !MapValueCodec::bitCellAddress(m_map, index, &offset, &bit)
+            || int(offset) >= m_data.size())
+            return {};
+        const QByteArray oldBytes = m_data.mid(int(offset), 1);
+        quint8 value = quint8(oldBytes.at(0));
+        if (newPhys >= 0.5) value = quint8(value | quint8(1u << bit));
+        else                value = quint8(value & quint8(~quint8(1u << bit)));
+        const QByteArray newBytes(1, char(value));
+        if (oldBytes == newBytes) return {};
+        m_data.replace(int(offset), 1, newBytes);
+        if (!m_syncProject)
+            emit romPatchReady(offset, newBytes);
+        return {offset, oldBytes, newBytes};
+    }
     const CodecResult encoded = encodePhysicalAt(row, col, newPhys);
     if (!encoded.isUsable()) return {};
     return writeCellBytes(row, col, encoded.rawBytes);
