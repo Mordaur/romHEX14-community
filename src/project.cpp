@@ -195,26 +195,196 @@ QString Project::fullTitle() const
 
 void Project::snapshotVersion(const QString &versionName)
 {
+    // WinOLS "duplicate version": copy the active version and switch to the
+    // copy so the user edits the new one.
+    commitActiveVersion();
     ProjectVersion v;
     v.name    = versionName;
     v.created = QDateTime::currentDateTime();
-    v.data    = currentData;
+    v.data    = (activeVersion >= 0 && activeVersion < versions.size())
+                    ? versions[activeVersion].data : currentData;
     versions.append(v);
-    static constexpr int kMaxVersions = 50;
-    while (versions.size() > kMaxVersions) versions.removeFirst();
+    activeVersion = versions.size() - 1;
+    if (originalVersion < 0 || originalVersion >= versions.size())
+        originalVersion = 0;
+    currentData = v.data;
     modified = true;
+    clearRomUndo();
     emit versionsChanged();
+    emit dataChanged();
+}
+
+void Project::commitActiveVersion()
+{
+    if (activeVersion < 0 || activeVersion >= versions.size()) return;
+    versions[activeVersion].data = currentData;
+    if (activeVersion == originalVersion)
+        originalData = currentData;
+}
+
+bool Project::setActiveVersion(int index)
+{
+    if (index < 0 || index >= versions.size()) return false;
+    if (index == activeVersion) return true;
+    commitActiveVersion();
+    activeVersion = index;
+    currentData = versions[index].data;
+    if (index == originalVersion)
+        originalData = currentData;
+    clearRomUndo();
+    emit romPatched(0, currentData.size());
+    emit dataChanged();
+    emit versionsChanged();
+    return true;
 }
 
 bool Project::restoreVersion(int index)
 {
-    if (index < 0 || index >= versions.size()) return false;
-    currentData = versions[index].data;
+    return setActiveVersion(index);
+}
+
+QByteArray Project::versionData(int index) const
+{
+    if (index == activeVersion) return currentData;
+    if (index < 0 || index >= versions.size()) return {};
+    return versions[index].data;
+}
+
+bool Project::deleteVersion(int index)
+{
+    if (index < 0 || index >= versions.size() || versions.size() <= 1)
+        return false;
+    const bool wasActive = (index == activeVersion);
+    versions.removeAt(index);
+    if (originalVersion == index) originalVersion = 0;
+    else if (originalVersion > index) --originalVersion;
+    if (wasActive) activeVersion = -1;
+    else if (activeVersion > index) --activeVersion;
+    if (activeVersion < 0)
+        activeVersion = qBound(0, index, versions.size() - 1);
+    originalVersion = qBound(0, originalVersion, versions.size() - 1);
+    currentData = versions[activeVersion].data;
+    originalData = versions[originalVersion].data;
+    modified = true;
     clearRomUndo();
-    modified    = true;
+    emit versionsChanged();
     emit romPatched(0, currentData.size());
     emit dataChanged();
     return true;
+}
+
+bool Project::duplicateVersion(int index, const QString &name)
+{
+    if (index < 0 || index >= versions.size()) return false;
+    commitActiveVersion();
+    ProjectVersion v = versions[index];
+    if (!name.trimmed().isEmpty()) v.name = name.trimmed();
+    v.created = QDateTime::currentDateTime();
+    v.olsSegments.clear();
+    versions.append(v);
+    return setActiveVersion(versions.size() - 1);
+}
+
+bool Project::swapVersions(int a, int b)
+{
+    if (a < 0 || b < 0 || a >= versions.size() || b >= versions.size() || a == b)
+        return false;
+    commitActiveVersion();
+    versions.swapItemsAt(a, b);
+    if (activeVersion == a) activeVersion = b;
+    else if (activeVersion == b) activeVersion = a;
+    if (originalVersion == a) originalVersion = b;
+    else if (originalVersion == b) originalVersion = a;
+    currentData = versions[activeVersion].data;
+    originalData = versions[originalVersion].data;
+    modified = true;
+    clearRomUndo();
+    emit versionsChanged();
+    emit romPatched(0, currentData.size());
+    emit dataChanged();
+    return true;
+}
+
+bool Project::setOriginalVersion(int index)
+{
+    if (index < 0 || index >= versions.size()) return false;
+    commitActiveVersion();
+    if (index == originalVersion) return true;
+    // WinOLS "As original": swap the hexdump data with the original version,
+    // keeping the per-version metadata in place.
+    versions[originalVersion].data.swap(versions[index].data);
+    originalData = versions[originalVersion].data;
+    if (activeVersion == index || activeVersion == originalVersion)
+        currentData = versions[activeVersion].data;
+    modified = true;
+    clearRomUndo();
+    emit versionsChanged();
+    emit romPatched(0, currentData.size());
+    emit dataChanged();
+    return true;
+}
+
+bool Project::addVersionFromData(const QString &name, const QByteArray &data)
+{
+    if (data.isEmpty()) return false;
+    commitActiveVersion();
+    ProjectVersion v;
+    v.name    = name;
+    v.created = QDateTime::currentDateTime();
+    v.data    = data;
+    versions.append(v);
+    if (originalVersion < 0 || originalVersion >= versions.size())
+        originalVersion = 0;
+    setActiveVersion(versions.size() - 1);
+    modified = true;
+    return true;
+}
+
+void Project::finalizeVersionModel()
+{
+    // Legacy files stored only the working ROM (currentData) plus optional
+    // snapshots.  Promote both into version entries so every tune is editable,
+    // keeping the existing snapshots after the promoted entries.
+    if (activeVersion < 0 && !currentData.isEmpty()) {
+        const QVector<ProjectVersion> legacy = versions;
+        const QByteArray working = currentData;
+        const QByteArray reference = originalData;
+        versions.clear();
+        if (!reference.isEmpty() && reference != working) {
+            ProjectVersion v;
+            v.name = QStringLiteral("Original");
+            v.created = createdAt.isValid() ? createdAt : QDateTime::currentDateTime();
+            v.data = reference;
+            versions.append(v);
+        }
+        ProjectVersion work;
+        work.name = versions.isEmpty() ? QStringLiteral("Original")
+                                       : QStringLiteral("Working");
+        work.created = QDateTime::currentDateTime();
+        work.data = working;
+        versions.append(work);
+        activeVersion = versions.size() - 1;
+        originalVersion = 0;
+        for (const auto &snapshot : legacy) {
+            if (snapshot.data == working && snapshot.name == work.name) continue;
+            versions.append(snapshot);
+        }
+    }
+    if (versions.isEmpty()) {
+        activeVersion = -1;
+        originalVersion = 0;
+        return;
+    }
+    activeVersion = qBound(0, activeVersion, versions.size() - 1);
+    originalVersion = qBound(0, originalVersion, versions.size() - 1);
+    if (versions[activeVersion].data.isEmpty() && !currentData.isEmpty())
+        versions[activeVersion].data = currentData;
+    else if (!versions[activeVersion].data.isEmpty())
+        currentData = versions[activeVersion].data;
+    if (!versions[originalVersion].data.isEmpty())
+        originalData = versions[originalVersion].data;
+    else if (!originalData.isEmpty())
+        versions[originalVersion].data = originalData;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -589,7 +759,9 @@ static QByteArray encodeVers(const Project &p)
     dev.open(QIODevice::WriteOnly);
     QCborStreamWriter w(&dev);
 
-    w.startMap(1);
+    w.startMap(3);
+    w.append(QLatin1String("active"));   w.append(p.activeVersion);
+    w.append(QLatin1String("original")); w.append(p.originalVersion);
     w.append(QLatin1String("versions"));
     w.startArray(static_cast<quint64>(p.versions.size()));
     for (const auto &v : p.versions) {
@@ -1074,6 +1246,9 @@ static void decodeGrps(Project *p, const QByteArray &payload)
 static void decodeVers(Project *p, const QByteArray &payload)
 {
     const QCborMap root = readCborPayload(payload).toMap();
+    p->activeVersion   = root.contains(QLatin1String("active"))
+                             ? static_cast<int>(root[QLatin1String("active")].toInteger()) : -1;
+    p->originalVersion = static_cast<int>(root[QLatin1String("original")].toInteger(0));
     const QCborArray arr = root[QLatin1String("versions")].toArray();
     for (const auto &vv : arr) {
         const QCborMap v = vv.toMap();
@@ -1219,6 +1394,7 @@ Project *Project::loadFromStream(QIODevice *in, QObject *parent, QString *err)
     if (!hasRomO)
         proj->originalData = proj->currentData;
 
+    proj->finalizeVersionModel();
     return proj;
 }
 
@@ -1537,6 +1713,10 @@ Project *Project::openLegacyJson(const QString &path, QObject *parent)
     }
 
     // ── Auto-migrate to new binary format ────────────────────────────────────
+    // Promote legacy working-ROM/snapshot data into first-class versions first,
+    // so the migrated file already carries the active/original indices.
+    proj->finalizeVersionModel();
+
     // Rename old JSON file to .legacy.bak and save in new format
     const QString bakPath = path + QStringLiteral(".legacy.bak");
     QFile::remove(bakPath);              // remove stale backup if any
@@ -1569,6 +1749,9 @@ bool Project::saveAs(const QString &path)
 bool Project::save()
 {
     if (filePath.isEmpty()) return false;
+
+    // Fold the active editing buffer back into its version before persisting.
+    commitActiveVersion();
 
     const QString tmp = filePath + QStringLiteral(".tmp");
     QFile f(tmp);

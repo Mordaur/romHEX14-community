@@ -173,7 +173,9 @@ public:
     QByteArray           originalData;  // unedited snapshot, set once when ROM is first loaded
     QByteArray           a2lContent;    // raw A2L file bytes, embedded for portability
     QByteArray           linkedFromData;  // if isLinkedRom, the factory project's ROM data for comparison
-    QVector<ProjectVersion> versions;
+    QVector<ProjectVersion> versions;   // all versions; activeVersion is the editing buffer
+    int activeVersion = -1;             // index into versions (-1 = legacy unversioned working copy)
+    int originalVersion = 0;            // version used as the diff reference (WinOLS "original")
     QVector<LinkedRom>   linkedRoms;
     QVector<MapInfo>     maps;
     // Auto-detected map candidates produced by ols::MapAutoDetect::scan()
@@ -243,9 +245,22 @@ public:
     void redoRomEdit();
     void clearRomUndo();
 
-    // Versioning
-    void snapshotVersion(const QString &versionName);
-    bool restoreVersion(int index);
+    // Versioning.  Versions are first-class and editable: currentData is the
+    // active version's buffer; switching commits it back before loading the
+    // next one (WinOLS "Open version" semantics, non-destructive).
+    void snapshotVersion(const QString &versionName);   // duplicate the active version
+    bool restoreVersion(int index);                     // compatibility alias
+    bool setActiveVersion(int index);
+    void commitActiveVersion();
+    QByteArray versionData(int index) const;            // active buffer or stored snapshot
+    bool deleteVersion(int index);
+    bool duplicateVersion(int index, const QString &name);
+    bool swapVersions(int a, int b);                    // data + metadata (WinOLS Swap)
+    bool setOriginalVersion(int index);                 // data swap (WinOLS "As original")
+    bool addVersionFromData(const QString &name, const QByteArray &data);
+    void finalizeVersionModel();                        // migrate legacy files / clamp indices
+    int  activeVersionIndex() const { return activeVersion; }
+    int  originalVersionIndex() const { return originalVersion; }
 
     // Forward-compat: unknown TLV blocks preserved on round-trip
     QMap<uint32_t, QByteArray> m_unknownBlocks;

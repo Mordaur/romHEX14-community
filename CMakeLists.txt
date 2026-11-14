@@ -745,9 +745,19 @@ add_executable(test_xdf tests/test_xdf.cpp
 target_include_directories(test_xdf PRIVATE src)
 target_link_libraries(test_xdf PRIVATE Qt6::Core Qt6::Gui)
 
+add_executable(test_project_versions tests/test_project_versions.cpp
+    src/project.cpp
+    src/io/rx14container.cpp
+    src/annotations/AnnotationStore.cpp
+    src/util/Blake3.cpp
+)
+target_include_directories(test_project_versions PRIVATE src)
+target_link_libraries(test_project_versions PRIVATE Qt6::Core Qt6::Gui blake3)
+
 add_test(NAME romdata_model COMMAND test_romdata_model)
 add_test(NAME mapvaluecodec COMMAND test_mapvaluecodec)
 add_test(NAME xdf COMMAND test_xdf)
+add_test(NAME project_versions COMMAND test_project_versions)
 
 add_test(NAME mapdetect_corpus COMMAND test_mapdetect_corpus)
 # Corpus gates are opt-in: they register only when a real corpus directory is

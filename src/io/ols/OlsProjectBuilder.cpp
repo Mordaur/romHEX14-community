@@ -72,6 +72,18 @@ QVector<Project *> buildProjectsFromOlsImport(const OlsImportResult &result,
     p->maps         = v0.maps;
     capturePrimarySegments(v0.segments, p->olsSegments);
 
+    // Every OLS version is a first-class, editable version (version 0 is the
+    // active one; WinOLS "Open version" switches between them).
+    p->versions.clear();
+    ProjectVersion pv0;
+    pv0.name    = v0.name.isEmpty() ? QStringLiteral("Original") : v0.name;
+    pv0.created = QDateTime::currentDateTime();
+    pv0.data    = v0.romData;
+    capturePrimarySegments(v0.segments, pv0.olsSegments);
+    p->versions.append(pv0);
+    p->activeVersion   = 0;
+    p->originalVersion = 0;
+
     for (int i = 1; i < result.versions.size(); ++i) {
         const auto &v = result.versions[i];
         ProjectVersion pv;
