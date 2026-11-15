@@ -1512,7 +1512,9 @@ void MapEditorView::buildTable()
             rv = rawVec[i]; have = true;
         } else if (ax.hasPtsAddress && i >= 0 && i < ax.ptsCount) {
             // Fallback when the sampled vector is shorter than the axis.
-            uint32_t off = ax.ptsAddress + uint32_t(i) * ax.ptsDataSize;
+            uint32_t off = ax.ptsAddress + uint32_t(ax.dataHeader)
+                         + uint32_t(i) * uint32_t(qMax(1, ax.ptsDataSize)
+                                                  + qMax(0, ax.skipBytes));
             if (off + ax.ptsDataSize <= uint32_t(dlen)) {
                 rv = readTypedRomValue(raw, dlen, off, ax.ptsDataSize,
                                        axisByteOrder(ax, m_byteOrder), ax.ptsSigned,
@@ -1544,12 +1546,19 @@ void MapEditorView::buildTable()
     m_table->setUpdatesEnabled(false);
     m_table->clearContents();
     m_table->setRowCount(rows);
-    m_table->setColumnCount(cols + 1);  // +1 right heat bar column
+    // WinOLS RWin: 0 none, 1 hex pane, 2 bars, 3 hex+bars.
+    const int rightWin = m_map.rightWindow;
+    const bool showRight = rightWin != 0;
+    const bool rightHex  = rightWin == 1 || rightWin == 3;
+    const bool rightBars = rightWin == 2 || rightWin == 3;
+    m_table->setColumnCount(cols + (showRight ? 1 : 0));
 
     for (int c = 0; c < cols; ++c)
         m_table->setHorizontalHeaderItem(c, new QTableWidgetItem(
             cols == nativeCols ? axLabel(columnAxis, c) : QString::number(c)));
-    m_table->setHorizontalHeaderItem(cols, new QTableWidgetItem(""));
+    if (showRight)
+        m_table->setHorizontalHeaderItem(cols, new QTableWidgetItem(
+            rightHex ? QStringLiteral("Hex") : QString()));
 
     for (int r = 0; r < rows; ++r)
         m_table->setVerticalHeaderItem(r, new QTableWidgetItem(
@@ -1576,7 +1585,7 @@ void MapEditorView::buildTable()
                     != src.mid(int(origOff), m_cellSize);
             }
 
-            QColor bg, fg;
+            QColor bg, fg, nameFg;
             QString display, fullVal;
 
             if (diffMode) {
@@ -1607,9 +1616,16 @@ void MapEditorView::buildTable()
                 CodecResult current = MapValueCodec::decode(src,
                     visualCellOffset(r, c),
                     m_map, m_byteOrder);
-                if (!rawMode)
+                if (!rawMode) {
                     current.physicalValue =
                         adjustPhysical(current.rawValue, linkAdjustment(r, c));
+                    QString nameLabel;
+                    QColor nameColor;
+                    if (MapValueCodec::valueNameFor(m_map, current.physicalValue,
+                                                    &nameLabel, &nameColor)
+                        && nameColor.isValid())
+                        nameFg = nameColor;
+                }
                 if (rawMode) {
                     display = MapValueCodec::formatRaw(current, m_map,
                         m_displayMode == DisplayMode::RawHex);
@@ -1622,7 +1638,7 @@ void MapEditorView::buildTable()
 
             auto *item = new QTableWidgetItem(display);
             item->setBackground(bg);
-            item->setForeground(fg);
+            item->setForeground(nameFg.isValid() ? nameFg : fg);
             item->setTextAlignment(Qt::AlignCenter);
             item->setData(Qt::UserRole,     pct);
             item->setData(Qt::UserRole + 1, modified);
@@ -1634,13 +1650,33 @@ void MapEditorView::buildTable()
             m_table->setItem(r, c, item);
         }
 
-        // Right-side row bar visualization (OLS style)
+        // Right pane per WinOLS RWin: hex dump, heat bars, or both.
         double rowAvgPct = rowPct / qMax(1, cols);
-        auto *bar = new QTableWidgetItem();
-        bar->setBackground(QColor(0x0d, 0x11, 0x17)); // dark background
-        bar->setData(Qt::UserRole, rowAvgPct);
-        bar->setFlags(bar->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsEditable));
-        m_table->setItem(r, cols, bar);
+        if (showRight) {
+            auto *bar = new QTableWidgetItem();
+            bar->setFlags(bar->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsEditable));
+            if (rightHex) {
+                QStringList bytes;
+                const int digits = qMax(2, m_cellSize * 2);
+                const quint64 mask = (m_cellSize >= 8)
+                    ? ~quint64(0) : ((quint64(1) << (m_cellSize * 8)) - 1);
+                for (int c = 0; c < cols; ++c) {
+                    if (!isVisualCell(r, c)) continue;
+                    bytes << QStringLiteral("%1")
+                                 .arg(rawV[r][c] & mask, digits, 16, QChar('0'))
+                                 .toUpper();
+                }
+                bar->setText(bytes.join(QLatin1Char(' ')));
+                bar->setForeground(QColor(0xc9, 0xd1, 0xd9));
+                bar->setToolTip(bytes.join(QLatin1Char(' ')));
+                bar->setBackground(rightBars ? heatColor(rowAvgPct)
+                                             : QColor(0x0d, 0x11, 0x17));
+            } else {
+                bar->setBackground(QColor(0x0d, 0x11, 0x17));
+                bar->setData(Qt::UserRole, rowAvgPct);
+            }
+            m_table->setItem(r, cols, bar);
+        }
     }
 
     // Column widths
@@ -1649,10 +1685,13 @@ void MapEditorView::buildTable()
     const int minW = hasX ? 52 : 40, maxW = hasX ? 88 : 76;
     for (int c = 0; c < cols; ++c)
         m_table->setColumnWidth(c, qBound(minW, m_table->columnWidth(c), maxW));
-    // Bar column: proportional width (~40-60px)
-    m_table->setColumnWidth(cols, 48);
-    m_table->horizontalHeader()->setSectionResizeMode(cols, QHeaderView::Fixed);
-    m_table->setItemDelegateForColumn(cols, new RowBarDelegate(m_table));
+    // Right pane column width/rendering.
+    if (showRight) {
+        m_table->setColumnWidth(cols, rightHex ? 190 : 48);
+        m_table->horizontalHeader()->setSectionResizeMode(cols, QHeaderView::Fixed);
+        if (rightBars && !rightHex)
+            m_table->setItemDelegateForColumn(cols, new RowBarDelegate(m_table));
+    }
     m_table->verticalHeader()->setMinimumWidth(rowAxis.hasValues() ? 64 : 36);
 
     // In a difference view the per-cell sign tints live in BackgroundRole,
@@ -2227,7 +2266,10 @@ int MapEditorView::storageIndexFor(int row, int col) const
 }
 
 int MapEditorView::firstDataCol() const { return 0; }
-int MapEditorView::lastDataCol()  const { return qMax(0, m_table->columnCount() - 2); }
+int MapEditorView::lastDataCol()  const {
+    const int rightCols = (m_map.rightWindow != 0) ? 1 : 0;
+    return qMax(0, m_table->columnCount() - 1 - rightCols);
+}
 int MapEditorView::firstDataRow() const { return 0; }
 int MapEditorView::lastDataRow()  const { return qMax(0, m_table->rowCount() - 1); }
 

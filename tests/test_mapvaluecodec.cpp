@@ -275,6 +275,13 @@ static void testValueNames()
     data[0] = '\x03';
     const CodecResult r3 = MapValueCodec::decode(data, 0, m, ByteOrder::BigEndian);
     CHECK(MapValueCodec::formatPhysical(r3, m) == "3", "unmatched key falls back");
+
+    QString label;
+    QColor color;
+    CHECK(MapValueCodec::valueNameFor(m, 2.0, &label, &color)
+              && label == "Off"
+              && color.isValid() && color.green() == 0xFF,
+          "value-name colour parsed from ##RRGGBB");
 }
 
 int main(int argc, char **argv)

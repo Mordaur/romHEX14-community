@@ -52,6 +52,10 @@ public:
     // Resolve the host byte and bit for a logical bit-cell index (DataOrg 8/9).
     static bool bitCellAddress(const MapInfo &map, qint64 cellIndex,
                                uint32_t *byteOffset, int *bit);
+    // Match a WinOLS value-name entry; returns the label (colour suffix
+    // stripped) and, when present, its ##RRGGBB colour.
+    static bool valueNameFor(const MapInfo &map, double physical,
+                             QString *text, QColor *color = nullptr);
     // Parse the text that formatPhysical() renders for a display radix (16/2).
     // Used when the Values view shows hex/binary so a prefilled cell can be
     // committed unchanged.

@@ -373,7 +373,11 @@ void ProjectView::showMap(const MapInfo &map)
     if (!m_isSelectingFromHex) {
         m_hexWidget->selectRange(dataOffset, map.cellDataLength());
     }
-    switchView(0);
+    // WinOLS ViewMode: 1 = text, 2 = 2D, 3 = 3D (0 = leave the default).
+    if (map.viewMode >= 1 && map.viewMode <= 3)
+        switchView(qBound(0, map.viewMode - 1, 2));
+    else
+        switchView(0);
 
     const uint32_t displayAddress = map.rawAddress ? map.rawAddress
         : (m_project ? m_project->baseAddress + dataOffset : dataOffset);

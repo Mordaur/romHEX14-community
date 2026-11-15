@@ -138,6 +138,11 @@ void Map3DWidget::paintEvent(QPaintEvent *)
         }
     }
     double range = (maxV > minV) ? (maxV - minV) : 1.0;
+    // WinOLS ViewMode range padding: 2D ±5%, 3D ±10%.
+    double pad = 0.0;
+    if (m_map.viewMode == 2) pad = range * 0.05;
+    else if (m_map.viewMode >= 3) pad = range * 0.10;
+    if (pad > 0.0) { minV -= pad; maxV += pad; range = maxV - minV; }
 
     // Build faces with depth sorting
     QVector<Face> faces;

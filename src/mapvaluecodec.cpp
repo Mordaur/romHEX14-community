@@ -201,6 +201,31 @@ bool MapValueCodec::bitCellAddress(const MapInfo &map, qint64 cellIndex,
     return true;
 }
 
+bool MapValueCodec::valueNameFor(const MapInfo &map, double physical,
+                                 QString *text, QColor *color)
+{
+    if (map.valueNames.isEmpty()) return false;
+    const qint64 key = qint64(physical);
+    for (const auto &vn : map.valueNames) {
+        if (vn.first != key) continue;
+        QString label = vn.second;
+        QColor parsed;
+        const int hash = label.indexOf(QStringLiteral("##"));
+        if (hash >= 0) {
+            const QString hex = label.mid(hash + 2, 6);
+            bool ok = false;
+            const uint rgb = hex.toUInt(&ok, 16);
+            if (ok) parsed = QColor::fromRgb(0xFF000000u | rgb);
+            label = label.left(hash).trimmed();
+        }
+        if (label.isEmpty()) return false;
+        if (text) *text = label;
+        if (color) *color = parsed;
+        return true;
+    }
+    return false;
+}
+
 CodecResult MapValueCodec::decode(const QByteArray &data, uint32_t offset,
                                   const MapInfo &map, ByteOrder projectByteOrder)
 {
@@ -471,19 +496,10 @@ QString MapValueCodec::formatPhysical(const CodecResult &value, const MapInfo &m
     // heuristic (a 1x1 map's factor is a bit selector, not a scale).
     if (map.cellDataType == 8 || map.cellDataType == 9)
         return QString::number(qint64(std::llround(phys)));
-    // WinOLS enum/label lookup table (+0x1B8 keys / +0x1E0 strings).  Match the
-    // truncated physical value and strip "##RRGGBB" colour suffixes (colour
-    // rendering is not implemented here).
-    if (!map.valueNames.isEmpty()) {
-        const qint64 key = qint64(phys);
-        for (const auto &vn : map.valueNames) {
-            if (vn.first != key) continue;
-            QString text = vn.second;
-            const int hash = text.indexOf(QStringLiteral("##"));
-            if (hash >= 0) text = text.left(hash).trimmed();
-            if (!text.isEmpty()) return text;
-        }
-    }
+    // WinOLS enum/label lookup table (+0x1B8 keys / +0x1E0 strings).
+    QString label;
+    if (valueNameFor(map, phys, &label))
+        return label;
     // WinOLS Radix (+0xa4): 16/2 render the (truncated) integer in hex/binary,
     // signed when the map is signed; 10 keeps decimal (+ precision).
     if (map.displayRadix == 16 || map.displayRadix == 2) {
