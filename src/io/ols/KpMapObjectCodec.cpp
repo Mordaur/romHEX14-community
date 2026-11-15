@@ -189,6 +189,8 @@ struct Kp750Axis {
     bool     reciprocal = false;
     bool     hasFactor = false;
     bool     pointsSigned = false;
+    int      dataSrc = 1;          // +0x60 enum (gate 91)
+    QStringList stringValues;      // gate 372 structured-string vector
 };
 } // namespace
 
@@ -267,6 +269,8 @@ bool parseSchema750AxisBlock(const QByteArray &data, qsizetype start,
         ++cursor;
     }
     QByteArray byteVector;
+    QStringList stringLabels;
+    int dataSrc = 1;
     if (schemaVersion >= 73) {
         if (cursor + 4 > limit) return false;
         const int32_t byteCount = peekI32(data, cursor);
@@ -282,7 +286,8 @@ bool parseSchema750AxisBlock(const QByteArray &data, qsizetype start,
     }
     if (schemaVersion >= 91) {
         if (cursor + 4 > limit) return false;
-        cursor += 4; // enum +0x60
+        dataSrc = peekI32(data, cursor);   // +0x60 DataSrc
+        cursor += 4;
     }
     // Member +0x40 was introduced at serializer gate 354.  Earlier axis
     // descriptors end the fixed part at +0x60 and must not consume an
@@ -306,6 +311,7 @@ bool parseSchema750AxisBlock(const QByteArray &data, qsizetype start,
             if (!readKpStructuredStringForVersion(data, cursor, limit, schemaVersion,
                                                    &entry, &cursor))
                 return false;
+            stringLabels.append(entry.text);
         }
         structuredNameCount = uint32_t(count);
     }
@@ -351,6 +357,8 @@ bool parseSchema750AxisBlock(const QByteArray &data, qsizetype start,
     block.descriptor.hasFactor = true;
     block.descriptor.precision = precision;
     block.descriptor.pointsSigned = pointsSigned;
+    block.descriptor.dataSrc = dataSrc;
+    block.descriptor.stringValues = stringLabels;
     block.identifier = identifier;
     block.structuredNameCount = structuredNameCount;
     block.byteVector = byteVector;
@@ -1043,6 +1051,8 @@ QVector<MapInfo> parseMapObjects(
             destination.ptsDataType = axis.dataType;
             destination.ptsBigEndian = isKpBigEndianDataType(axis.dataType);
             destination.ptsSigned = axis.pointsSigned;
+            destination.dataSrc = axis.dataSrc;
+            destination.stringValues = axis.stringValues;
             destination.ptsCount = pointCount;
             destination.reverse = source.flag80;
             destination.radix = axis.radix;
@@ -1139,6 +1149,7 @@ QVector<MapInfo> parseMapObjects292(
         if (byteCount < 0 || cursor + qsizetype(byteCount) > size) return false;
         cursor += byteCount;
         if (cursor + 8 > size) return false; // +0x6c, +0x60
+        axis->dataSrc = peekI32(payload, cursor + 4);   // +0x60 DataSrc
         cursor += 8;
         axis->rawAddr = rawAddr;
         axis->dataType = dataType;

@@ -1480,6 +1480,9 @@ void MapEditorView::buildTable()
     };
     const AxisInfo &columnAxis = mapColumnAxis(m_map);
     const AxisInfo &rowAxis = mapRowAxis(m_map);
+    // DataSrc-aware raw point values (ROM sum/sub/backwards/pairs, userdef).
+    const QVector<double> columnRaw = axisRawValues(columnAxis, src, m_byteOrder);
+    const QVector<double> rowRaw    = axisRawValues(rowAxis, src, m_byteOrder);
     QString xU = fmtAx(columnAxis), yU = fmtAx(rowAxis);
     QString axisText;
     if (!xU.isEmpty()) axisText += "X:  " + xU;
@@ -1492,15 +1495,23 @@ void MapEditorView::buildTable()
 
     // Axis tick helper
     auto axLabel = [&](const AxisInfo &ax, int idx) -> QString {
+        const QVector<double> &rawVec = (&ax == &columnAxis) ? columnRaw : rowRaw;
         const int n = !ax.fixedValues.isEmpty() ? ax.fixedValues.size()
-                  : (ax.hasPtsAddress && ax.ptsCount > 0 ? ax.ptsCount : 0);
+                  : (!rawVec.isEmpty() ? rawVec.size()
+                  : (ax.hasPtsAddress && ax.ptsCount > 0 ? ax.ptsCount : 0));
         const int i = reversedAxisIndex(idx, n, ax.reverse);
+        // WinOLS DataSrc==8: user-defined per-point strings.
+        if (ax.dataSrc == 8 && i >= 0 && i < ax.stringValues.size())
+            return ax.stringValues[i];
         double rv = i;
         bool have = false;
         bool fromFixed = false;
         if (!ax.fixedValues.isEmpty() && i < ax.fixedValues.size()) {
             rv = ax.fixedValues[i]; have = true; fromFixed = true;
-        } else if (ax.hasPtsAddress) {
+        } else if (i >= 0 && i < rawVec.size()) {
+            rv = rawVec[i]; have = true;
+        } else if (ax.hasPtsAddress && i >= 0 && i < ax.ptsCount) {
+            // Fallback when the sampled vector is shorter than the axis.
             uint32_t off = ax.ptsAddress + uint32_t(i) * ax.ptsDataSize;
             if (off + ax.ptsDataSize <= uint32_t(dlen)) {
                 rv = readTypedRomValue(raw, dlen, off, ax.ptsDataSize,

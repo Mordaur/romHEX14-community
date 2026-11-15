@@ -12,25 +12,23 @@ namespace {
 double axisValue(const AxisInfo &ax, const QByteArray &data,
                  ByteOrder projectByteOrder, int index)
 {
+    // DataSrc-aware raw sequence (ROM, running sum/sub, backwards, pairs).
+    const QVector<double> values = axisRawValues(ax, data, projectByteOrder);
     const int count = !ax.fixedValues.isEmpty() ? ax.fixedValues.size()
-                    : (ax.hasPtsAddress && ax.ptsCount > 0 ? ax.ptsCount : 0);
+                    : (!values.isEmpty() ? values.size()
+                    : (ax.ptsCount > 0 ? ax.ptsCount : 0));
     const int i = reversedAxisIndex(index, count, ax.reverse);
-    double raw = i;
+    if (ax.dataSrc == 8) return 0.0;   // string labels are not numeric operands
+    double raw = 0.0;
     bool have = false;
     bool fromFixed = false;
-    if (!ax.fixedValues.isEmpty() && i < ax.fixedValues.size()) {
+    if (!ax.fixedValues.isEmpty() && i >= 0 && i < ax.fixedValues.size()) {
         raw = ax.fixedValues[i];
         have = true;
         fromFixed = true;
-    } else if (ax.hasPtsAddress && i < ax.ptsCount) {
-        const int offset = int(ax.ptsAddress) + i * qMax(1, ax.ptsDataSize);
-        if (offset >= 0 && offset + qMax(1, ax.ptsDataSize) <= data.size()) {
-            raw = readTypedRomValue(
-                reinterpret_cast<const uint8_t *>(data.constData()), data.size(),
-                uint32_t(offset), ax.ptsDataSize,
-                axisByteOrder(ax, projectByteOrder), ax.ptsSigned, ax.ptsDataType);
-            have = true;
-        }
+    } else if (i >= 0 && i < values.size()) {
+        raw = values[i];
+        have = true;
     }
     if (!have) return 0.0;
     if (fromFixed && ax.fixedValuesArePhysical) return raw;

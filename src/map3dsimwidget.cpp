@@ -322,18 +322,16 @@ void Map3DSimWidget::rebuildGrid()
     // Read axes
     m_xAxis.resize(m_cols); m_yAxis.resize(m_rows);
     auto readAxis = [&](int count, const AxisInfo &ai, QVector<double> &out) {
+        const QVector<double> vals = axisRawValues(ai, m_data, m_byteOrder);
         for (int i = 0; i < count; i++) {
-            if (ai.hasPtsAddress) {
-                int off = ai.ptsAddress + i * qMax(1, ai.ptsDataSize);
-                if (off + ai.ptsDataSize <= m_data.size()) {
-                    double v = readTypedRomValue(
-                        reinterpret_cast<const uint8_t *>(m_data.constData()),
-                        m_data.size(), uint32_t(off), ai.ptsDataSize,
-                        axisByteOrder(ai, m_byteOrder), ai.ptsSigned, ai.ptsDataType);
-                    if (ai.hasScaling) v = ai.scaling.toPhysical(v);
-                    out[i] = v;
-                } else out[i] = i;
-            } else out[i] = i;
+            if (ai.dataSrc == 8 && i < ai.stringValues.size()) {
+                out[i] = i;   // string labels have no numeric position
+                continue;
+            }
+            double v = (i < vals.size()) ? vals[i] : i;
+            if (ai.hasScaling && ai.scaling.type != CompuMethod::Type::Identical)
+                v = ai.scaling.toPhysical(v);
+            out[i] = v;
         }
     };
     readAxis(m_cols, m_map.xAxis, m_xAxis);

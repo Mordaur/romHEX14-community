@@ -739,6 +739,11 @@ add_executable(test_mapvaluecodec tests/test_mapvaluecodec.cpp
 target_include_directories(test_mapvaluecodec PRIVATE src)
 target_link_libraries(test_mapvaluecodec PRIVATE Qt6::Core Qt6::Gui)
 
+add_executable(test_axis_values tests/test_axis_values.cpp)
+target_include_directories(test_axis_values PRIVATE src)
+target_link_libraries(test_axis_values PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME axis_values COMMAND test_axis_values)
+
 add_executable(test_xdf tests/test_xdf.cpp
     src/io/XdfIo.cpp
 )

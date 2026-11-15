@@ -129,6 +129,8 @@ struct AxisInfo {
     bool        ptsBigEndian = false; // true for BE variants of ptsDataType
     bool        reverse = false;      // WinOLS StuetzX/Y.bRueckwaerts (mirror/backwards)
     int         radix = 10;           // WinOLS StuetzX/Y.Radix (10/16/2)
+    int         dataSrc = 1;          // WinOLS +0x2F4 DataSrc (0..8)
+    QStringList stringValues;         // DataSrc==8 user-defined per-point labels
 
     bool hasValues() const {
         return !fixedValues.isEmpty() || hasPtsAddress;
@@ -404,6 +406,75 @@ inline double readTypedRomValue(const uint8_t *data, int dataLen, uint32_t offse
         }
     }
     return readRomValueAsDouble(data, dataLen, offset, cellSize, bo, isSigned);
+}
+
+// Read all axis point values honouring WinOLS DataSrc (0..8).
+// Returns raw (pre-scaling) values; empty when the axis has no ROM data.
+//   0 none (generated index values), 1 ROM, 2 ROM running sum,
+//   3 ROM running difference (seed 65536 / 256 for 1-byte), 4 user-defined,
+//   5 ROM backwards, 6/7 value+index pairs (order swapped), 8 strings.
+inline QVector<double> axisRawValues(const AxisInfo &ax, const QByteArray &data,
+                                     ByteOrder projectByteOrder)
+{
+    if (ax.dataSrc == 4 && !ax.fixedValues.isEmpty())
+        return ax.fixedValues;
+    if (ax.ptsCount <= 0)
+        return {};
+    const int count = ax.ptsCount;
+    if (!ax.hasPtsAddress || ax.ptsAddress == 0xFFFFFFFFu)
+        return {};   // file offset 0 is a valid axis location
+    const int stride = qMax(1, ax.ptsDataSize);
+    const ByteOrder bo = axisByteOrder(ax, projectByteOrder);
+    const auto *bytes = reinterpret_cast<const uint8_t *>(data.constData());
+    const int len = data.size();
+    auto readAt = [&](int index) -> double {
+        const qint64 off = qint64(ax.ptsAddress) + qint64(index) * stride;
+        if (off < 0 || off + stride > len) return 0.0;
+        return readTypedRomValue(bytes, len, uint32_t(off), stride, bo,
+                                 ax.ptsSigned, ax.ptsDataType);
+    };
+    QVector<double> out(count);
+    switch (ax.dataSrc) {
+    case 0:
+        for (int i = 0; i < count; ++i) out[i] = i;
+        break;
+    case 2: {
+        double acc = 0.0;
+        for (int i = 0; i < count; ++i) { acc += readAt(i); out[i] = acc; }
+        break;
+    }
+    case 3: {
+        double acc = (stride == 1) ? 256.0 : 65536.0;
+        for (int i = 0; i < count; ++i) { acc -= readAt(i); out[i] = acc; }
+        break;
+    }
+    case 5:
+        for (int i = 0; i < count; ++i) out[i] = readAt(count - 1 - i);
+        break;
+    case 6:
+    case 7: {
+        out.fill(0.0);
+        for (int i = 0; i < count; ++i) {
+            const qint64 off = qint64(ax.ptsAddress) + qint64(i) * 2 * stride;
+            if (off < 0 || off + 2 * stride > len) continue;
+            const double first = readTypedRomValue(bytes, len, uint32_t(off), stride,
+                                                   bo, ax.ptsSigned, ax.ptsDataType);
+            const double second = readTypedRomValue(bytes, len, uint32_t(off + stride),
+                                                    stride, bo, ax.ptsSigned, ax.ptsDataType);
+            const double value = (ax.dataSrc == 6) ? first : second;
+            const double dest  = (ax.dataSrc == 6) ? second : first;
+            const int idx = int(dest);
+            if (idx >= 0 && idx < count) out[idx] = value;
+        }
+        break;
+    }
+    case 1:
+    case 4:
+    default:
+        for (int i = 0; i < count; ++i) out[i] = readAt(i);
+        break;
+    }
+    return out;
 }
 
 inline void writeRomValue(uint8_t *data, int dataLen, uint32_t offset, int cellSize, ByteOrder bo, uint32_t val) {

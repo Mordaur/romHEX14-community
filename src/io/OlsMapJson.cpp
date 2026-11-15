@@ -256,6 +256,35 @@ QString formatValueList(const QVector<double> &vals, int prec)
     return parts.join(QLatin1Char(' '));
 }
 
+// WinOLS DataSrc names used by the OLS-Files JSON.
+int dataSrcFromName(const QString &name)
+{
+    static const char *names[] = {
+        "eDataSrcNone", "eRom", "eRomAdd", "eRomSub", "eUserdef",
+        "eRomBackwards", "eRomDataIndex", "eRomIndexData", "eUserdefString"
+    };
+    for (int i = 0; i < 9; ++i)
+        if (name.compare(QLatin1String(names[i]), Qt::CaseInsensitive) == 0)
+            return i;
+    return -1;
+}
+
+QString dataSrcName(int src)
+{
+    switch (src) {
+    case 0: return QStringLiteral("eDataSrcNone");
+    case 2: return QStringLiteral("eRomAdd");
+    case 3: return QStringLiteral("eRomSub");
+    case 4: return QStringLiteral("eUserdef");
+    case 5: return QStringLiteral("eRomBackwards");
+    case 6: return QStringLiteral("eRomDataIndex");
+    case 7: return QStringLiteral("eRomIndexData");
+    case 8: return QStringLiteral("eUserdefString");
+    case 1:
+    default: return QStringLiteral("eRom");
+    }
+}
+
 // ── Per-axis import ──────────────────────────────────────────────────────────
 
 // Reads the "AxisX." / "AxisY." property group into `ax`. `count` is the
@@ -270,6 +299,9 @@ void importAxis(const QJsonObject &o, const QString &prefix, int count,
     const QString name     = str("Name").trimmed();
     const QString values   = str("Values").trimmed();
     const bool    userDef  = dataSrc.compare(QLatin1String("eUserdef"), Qt::CaseInsensitive) == 0;
+    const int     src      = dataSrcFromName(dataSrc);
+    if (src >= 0) ax.dataSrc = src;
+    const bool    stringSrc = (ax.dataSrc == 8);
 
     // Display name: IdName wins; the plain Name is only meaningful when it
     // is not just a copy of the value list (which is what OLS writes for
@@ -289,7 +321,7 @@ void importAxis(const QJsonObject &o, const QString &prefix, int count,
 
     bool okA = false;
     const uint32_t addr = parseAddress(str("DataAddr"), &okA);
-    if (!userDef && okA && addr != 0) {
+    if (!userDef && !stringSrc && okA && addr != 0) {
         DataOrg org;
         if (!parseDataOrg(str("DataOrg"), &org))
             org = DataOrg{};   // u16 BE default
@@ -301,7 +333,14 @@ void importAxis(const QJsonObject &o, const QString &prefix, int count,
         ax.ptsBigEndian  = org.bigEndian;
         ax.ptsSigned     = parseBool(str("bSigned"));
     } else if (!values.isEmpty()) {
-        ax.fixedValues = parseValueList(values);
+        const int outType = parseInt(str("outputtype"),
+                            parseInt(str("OutputType"), -1));
+        if (ax.dataSrc == 8 || outType == 4) {
+            static const QRegularExpression ws2(QStringLiteral("[\\s;]+"));
+            ax.stringValues = values.split(ws2, Qt::SkipEmptyParts);
+        } else {
+            ax.fixedValues = parseValueList(values);
+        }
     }
 
     ax.reverse = parseBool(str("bBackwards"));
@@ -347,14 +386,17 @@ void exportAxis(QJsonObject &o, const QString &prefix, const AxisInfo &ax,
         put("DataAddr", formatAddress(ax.ptsAddress));
         put("DataOrg",  dataOrgName(ax.ptsDataSize > 0 ? ax.ptsDataSize : 2,
                                     bo == ByteOrder::BigEndian, ax.ptsDataType));
-        put("DataSrc",  QStringLiteral("eRom"));
+        put("DataSrc",  dataSrcName(ax.dataSrc));
         put("Name",     ax.inputName);
         put("bSigned",  ax.ptsSigned ? QStringLiteral("1") : QStringLiteral("0"));
     } else {
-        const QString vals = relevant ? formatValueList(ax.fixedValues, prec) : QString();
+        const bool strings = !ax.stringValues.isEmpty();
+        const QString vals = strings
+            ? ax.stringValues.join(QLatin1Char(' '))
+            : (relevant ? formatValueList(ax.fixedValues, prec) : QString());
         put("DataAddr", QStringLiteral("0"));
         put("DataOrg",  QStringLiteral("eLoHi"));
-        put("DataSrc",  QStringLiteral("eUserdef"));
+        put("DataSrc",  dataSrcName(strings ? 8 : ax.dataSrc));
         put("Name",     ax.inputName.isEmpty() ? vals : ax.inputName);
         put("Values",   vals);
         put("bSigned",  QStringLiteral("0"));
