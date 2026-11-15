@@ -1895,8 +1895,9 @@ static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOr
     // Paging: tell the model exactly where the next window starts and how big
     // it is.  Repeating the page size is essential: following a next window
     // with the default 64x64 would otherwise skip cells.
-    const bool moreCols = rows > 0 && (startCol + cols) < fullCols;
-    const bool moreRows = rows > 0 && (startRow + rows) < fullRows;
+    const bool hasCells = fullRows > 0 && fullCols > 0;
+    const bool moreCols = hasCells && rows > 0 && (startCol + cols) < fullCols;
+    const bool moreRows = hasCells && rows > 0 && (startRow + rows) < fullRows;
     const bool hasMore = moreCols || moreRows;
     result["has_more"] = hasMore;
     result["truncated"] = hasMore;
