@@ -2084,7 +2084,12 @@ void AIAssistant::buildSystemPrompt()
     QString projectTitle = m_project ? m_project->fullTitle() : "No project loaded";
     int romSize   = m_project ? m_project->currentData.size() : 0;
     int mapCount  = m_project ? m_project->maps.size() : 0;
-    QString selMap = m_hasSelectedMap ? m_selectedMap.name : "none";
+    QString selMap = "none";
+    if (m_hasSelectedMap) {
+        selMap = QString("%1 (mapId 0x%2)")
+                     .arg(m_selectedMap.name)
+                     .arg(m_selectedMap.rawAddress, 8, 16, QChar('0'));
+    }
 
     // Determine which ROM version the user is asking about
     QString romVersion = "Current (working)";
