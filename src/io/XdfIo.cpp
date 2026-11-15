@@ -372,6 +372,10 @@ ImportResult importFromXml(const QByteArray &xml)
                         ax.fixedValues.resize(n);
                         for (int i = 0; i < n; i++)
                             ax.fixedValues[i] = axisLabels.value(i, double(i));
+                        // XDF <LABEL> values are already display/physical
+                        // values; the axis <MATH> equation does not apply to
+                        // them a second time.
+                        ax.fixedValuesArePhysical = true;
                     }
                     if (eqLinear) {
                         ax.hasScaling   = true;
