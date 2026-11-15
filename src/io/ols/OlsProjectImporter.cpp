@@ -6,6 +6,7 @@
 
 
 #include "OlsProjectImporter.h"
+#include "mapident.h"
 #include "CArchiveReader.h"
 #include "OlsHeader.h"
 #include "OlsProjectMetadata.h"
@@ -109,6 +110,9 @@ OlsImportResult OlsProjectImporter::importFromBytes(const QByteArray &fileData)
             "maps could be decoded").arg(schema).arg(mapStream.size()));
     }
 
+    // Resolve index links before filtering changes the map-array order.
+    refreshStableMapLinks(maps);
+
     // WinOLS does not list the eHexDump whole-binary placeholder as a map, so
     // drop it here to keep the imported map list at parity with KpImporter.
     if (!maps.isEmpty()) {
@@ -118,8 +122,10 @@ OlsImportResult OlsProjectImporter::importFromBytes(const QByteArray &fileData)
             if (m.type != QStringLiteral("HEXDUMP"))
                 filtered.append(m);
         }
-        if (filtered.size() != maps.size())
+        if (filtered.size() != maps.size()) {
             maps = filtered;
+            refreshStableMapLinks(maps);
+        }
     }
 
 
