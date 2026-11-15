@@ -2274,53 +2274,15 @@ QString AIAssistant::classifyIntent(const QString &msg)
 
 QStringList AIAssistant::toolsForCategory(const QString &cat)
 {
-    // Explanations about this project still need evidence from its maps.  Sending
-    // a focused read set prevents the provider from substituting generic ECU
-    // knowledge for the actual ROM data.
-    if (cat == "explain")
-        return {"list_maps", "list_folders", "get_folder_maps", "search_maps", "confidence_search", "get_map_info",
-                "get_map_values", "get_original_values", "get_axis_values",
-                "get_map_statistics", "get_modified_maps", "get_project_info"};
-
-    if (cat == "read")
-        return {"list_maps", "list_folders", "get_folder_maps", "search_maps", "confidence_search", "get_map_info", "get_map_values",
-                "get_original_values", "get_map_statistics", "get_modified_maps", "get_project_info",
-                "get_tuning_notes"};
-
-    if (cat == "write")
-        return {"search_maps", "confidence_search", "get_map_info", "get_map_values",
-                "get_original_values", "get_map_statistics", "get_modified_maps",
-                "identify_map_purpose", "describe_map_shape", "get_related_maps",
-                "validate_map_changes", "detect_anomalies",
-                "set_map_values", "zero_map", "scale_map_values", "fill_map",
-                "offset_map_values", "batch_modify_maps", "evaluate_map_expression",
-                "append_tuning_note", "get_tuning_notes"};
-
-    if (cat == "batch_write")
-        return {"search_maps", "confidence_search", "get_map_info", "identify_map_purpose",
-                "get_map_values", "batch_modify_maps", "get_modified_maps", "append_tuning_note"};
-
-    if (cat == "compare")
-        return {"search_maps", "get_map_values", "get_original_values",
-                "compare_map_values", "get_all_changes_summary", "summarize_all_differences",
-                "compare_two_maps", "list_linked_roms", "compare_with_linked_rom",
-                "apply_delta_to_rom"};
-
-    if (cat == "analyze")
-        return {"search_maps", "confidence_search", "describe_map_shape", "get_related_maps",
-                "identify_map_purpose", "validate_map_changes", "detect_anomalies",
-                "get_map_statistics", "get_map_info", "get_tuning_notes"};
-
-    if (cat == "expression")
-        return {"search_maps", "get_map_values", "describe_map_shape",
-                "evaluate_map_expression", "append_tuning_note"};
-
-    if (cat == "dyno")
-        return {"log_dyno_result", "get_tuning_notes", "get_modified_maps",
-                "get_all_changes_summary", "append_tuning_note"};
-
-    return {"search_maps", "confidence_search", "get_map_values", "get_map_info",
-            "get_project_info", "get_tuning_notes"}; // fallback
+    // Categories live on each AIToolDef (see AIToolExecutor::toolDefinitions),
+    // so adding a tool and forgetting a category list cannot hide it: the
+    // executor assigns "read" to any uncategorised definition.
+    QStringList tools;
+    for (const AIToolDef &def : AIToolExecutor::toolDefinitions()) {
+        if (def.categories.contains(cat))
+            tools.append(def.name);
+    }
+    return tools;
 }
 
 // ── Provider creation ─────────────────────────────────────────────────────────

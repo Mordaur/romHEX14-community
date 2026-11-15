@@ -10,6 +10,7 @@
 #include <QVector>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QStringList>
 #include <functional>
 
 struct AIToolCall {
@@ -38,6 +39,7 @@ struct AIToolDef {
     QString     name;
     QString     description;
     QJsonObject inputSchema;  // JSON Schema {"type":"object","properties":{...},"required":[...]}
+    QStringList categories;   // Intent categories that expose this tool
 };
 
 // Abstract base — one concrete impl per API dialect

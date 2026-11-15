@@ -1335,6 +1335,75 @@ QVector<AIToolDef> AIToolExecutor::toolDefinitions()
         }
     }
 
+    // Single source of truth for intent categories.  Every tool must appear in
+    // at least one category; anything omitted falls back to "read" below so a
+    // newly added tool can never become unreachable through the assistant.
+    const auto setCats = [&defs](const char *tool, const QStringList &cats) {
+        for (AIToolDef &d : defs) {
+            if (d.name == QLatin1String(tool)) {
+                d.categories = cats;
+                return;
+            }
+        }
+    };
+    setCats("list_maps",               {"read", "explain", "write", "batch_write", "compare", "analyze", "expression"});
+    setCats("list_folders",            {"read", "explain", "write", "analyze"});
+    setCats("get_folder_maps",         {"read", "explain", "write", "analyze"});
+    setCats("get_project_info",        {"read", "explain", "write", "compare", "analyze", "dyno"});
+    setCats("get_map_values",          {"read", "explain", "write", "batch_write", "compare", "analyze", "expression"});
+    setCats("get_original_values",     {"read", "write", "compare", "expression"});
+    setCats("get_modified_maps",       {"read", "write", "compare", "dyno"});
+    setCats("set_map_values",          {"write"});
+    setCats("set_cell_value",          {"write"});
+    setCats("search_maps",             {"read", "explain", "write", "batch_write", "compare", "analyze", "expression"});
+    setCats("get_map_info",            {"read", "explain", "write", "batch_write", "compare", "analyze", "expression"});
+    setCats("compare_map_values",      {"compare"});
+    setCats("zero_map",                {"write"});
+    setCats("scale_map_values",        {"write"});
+    setCats("restore_map",             {"write"});
+    setCats("get_map_statistics",      {"read", "explain", "write", "analyze"});
+    setCats("list_groups",             {"read", "explain", "analyze"});
+    setCats("get_group_maps",          {"read", "explain", "analyze"});
+    setCats("get_axis_values",         {"read", "explain", "write", "batch_write", "compare", "analyze", "expression"});
+    setCats("get_rom_bytes",           {"read", "explain", "compare", "analyze"});
+    setCats("fill_map",                {"write"});
+    setCats("offset_map_values",       {"write"});
+    setCats("clamp_map_values",        {"write"});
+    setCats("copy_map_values",         {"write"});
+    setCats("write_rom_bytes",         {"write"});
+    setCats("smooth_map",              {"write"});
+    setCats("set_axis_values",         {"write"});
+    setCats("find_maps_by_value",      {"read", "explain", "analyze"});
+    setCats("get_all_changes_summary", {"read", "compare", "dyno"});
+    setCats("list_linked_roms",        {"read", "explain", "compare"});
+    setCats("select_target_rom",       {"read", "compare"});
+    setCats("get_linked_rom_map_values", {"read", "compare"});
+    setCats("compare_with_linked_rom", {"compare"});
+    setCats("list_versions",           {"read", "write", "compare"});
+    setCats("get_version_map_values",  {"read", "compare"});
+    setCats("restore_version",         {"write", "compare"});
+    setCats("undo_last_change",        {"write"});
+    setCats("batch_zero_maps",         {"write", "batch_write"});
+    setCats("compare_two_maps",        {"compare"});
+    setCats("snapshot_version",        {"write"});
+    setCats("batch_modify_maps",       {"write", "batch_write"});
+    setCats("describe_map_shape",      {"write", "analyze", "expression"});
+    setCats("get_related_maps",        {"write", "analyze"});
+    setCats("identify_map_purpose",    {"write", "analyze"});
+    setCats("validate_map_changes",    {"write", "analyze"});
+    setCats("detect_anomalies",        {"write", "analyze"});
+    setCats("summarize_all_differences", {"read", "compare", "analyze"});
+    setCats("get_tuning_notes",        {"read", "explain", "write", "batch_write", "compare", "analyze", "dyno"});
+    setCats("confidence_search",       {"read", "explain", "write", "batch_write", "compare", "analyze", "expression"});
+    setCats("evaluate_map_expression", {"write", "expression"});
+    setCats("apply_delta_to_rom",      {"compare"});
+    setCats("append_tuning_note",      {"write", "batch_write", "expression", "dyno"});
+    setCats("log_dyno_result",         {"dyno"});
+    setCats("undo_with_reason",        {"write"});
+
+    for (AIToolDef &d : defs)
+        if (d.categories.isEmpty()) d.categories = {"read"};
+
     return defs;
 }
 
