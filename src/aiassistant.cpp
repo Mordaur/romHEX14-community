@@ -1852,6 +1852,10 @@ bool AIAssistant::eventFilter(QObject *obj, QEvent *event)
 void AIAssistant::setProject(Project *project)
 {
     m_project = project;
+    // The old selection belongs to the previous project; keeping it would
+    // emit a stale mapId that either fails or resolves to a different map.
+    m_hasSelectedMap = false;
+    m_selectedMap = MapInfo{};
     if (m_executor) m_executor->setProject(project);
     refreshProjectCombo();
     buildSystemPrompt();
