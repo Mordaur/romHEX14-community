@@ -122,6 +122,106 @@ static MapInfo axisCellMap(const AxisInfo &axis)
     return map;
 }
 
+static double axisPhysicalValue(const AxisInfo &axis, double raw, bool fromFixed)
+{
+    if (fromFixed && axis.fixedValuesArePhysical) return raw;
+    if (axis.hasScaling && axis.scaling.type != CompuMethod::Type::Identical)
+        return axis.scaling.toPhysical(raw);
+    return raw;
+}
+
+static QJsonObject axisScalingJson(const AxisInfo &axis)
+{
+    QJsonObject scaling;
+    scaling["unit"]   = axis.scaling.unit;
+    scaling["format"] = axis.scaling.format;
+    scaling["applied"] = axis.hasScaling
+        && axis.scaling.type != CompuMethod::Type::Identical;
+    if (axis.scaling.type == CompuMethod::Type::Linear) {
+        scaling["type"]   = "linear";
+        scaling["coeffA"] = axis.scaling.linA;
+        scaling["coeffB"] = axis.scaling.linB;
+    } else if (axis.scaling.type == CompuMethod::Type::RationalFunction) {
+        scaling["type"] = "rational";
+    } else {
+        scaling["type"] = "identical";
+    }
+    return scaling;
+}
+
+static QString axisDataSrcName(int dataSrc)
+{
+    switch (dataSrc) {
+    case 0: return "index";
+    case 1: return "rom";
+    case 2: return "running_sum";
+    case 3: return "running_difference";
+    case 4: return "fixed";
+    case 5: return "rom_backwards";
+    case 6: return "value_index_pair";
+    case 7: return "index_value_pair";
+    case 8: return "strings";
+    default: return "unknown";
+    }
+}
+
+static QJsonObject axisMetadata(const AxisInfo &axis, int count, bool implicit)
+{
+    QJsonObject ax;
+    ax["inputName"]  = axis.inputName;
+    ax["unit"]       = axis.scaling.unit;
+    ax["points"]     = count;
+    ax["storedPoints"] = axis.ptsCount;
+    ax["dataSrc"]    = axis.dataSrc;
+    ax["dataSrcName"] = axisDataSrcName(axis.dataSrc);
+    ax["dataHeader"] = axis.dataHeader;
+    ax["skipBytes"]  = axis.skipBytes;
+    ax["signatureByte"] = axis.signatureByte;
+    ax["radix"]      = axis.radix;
+    ax["reverse"]    = axis.reverse;
+    ax["dataSize"]   = axis.ptsDataSize;
+    ax["dataType"]   = int(axis.ptsDataType);
+    ax["signed"]     = axis.ptsSigned;
+    ax["bigEndian"]  = axis.ptsBigEndian;
+    if (axis.hasPtsAddress)
+        ax["address"] = QString("0x%1").arg(axis.ptsAddress, 8, 16, QChar('0'));
+    ax["fixedValuesArePhysical"] = axis.fixedValuesArePhysical;
+    ax["fixedPointCount"] = axis.fixedValues.size();
+    ax["hasRomValues"] = axis.hasPtsAddress;
+    if (implicit) ax["implicit"] = true;
+    ax["scaling"] = axisScalingJson(axis);
+    if (!axis.stringValues.isEmpty()) {
+        QJsonArray strings;
+        for (const QString &s : axis.stringValues) strings.append(s);
+        ax["stringValues"] = strings;
+    }
+    return ax;
+}
+
+static QJsonArray axisStoredValueArray(const AxisInfo &axis, int count)
+{
+    QJsonArray vals;
+    if (axis.dataSrc == 0) {
+        // DataSrc 0 is a generated index axis (no ROM payload required).
+        for (int i = 0; i < count; ++i)
+            vals.append(axis.hasPtsAddress
+                            ? axisPhysicalValue(axis, i, false)
+                            : double(i));
+        return vals;
+    }
+    if (axis.dataSrc == 8 && !axis.stringValues.isEmpty()) {
+        const int n = qMin(count, int(axis.stringValues.size()));
+        for (int i = 0; i < n; ++i) vals.append(axis.stringValues[i]);
+        return vals;
+    }
+    if (!axis.fixedValues.isEmpty()) {
+        const int n = qMin(count, int(axis.fixedValues.size()));
+        for (int i = 0; i < n; ++i)
+            vals.append(axisPhysicalValue(axis, axis.fixedValues[i], true));
+    }
+    return vals;
+}
+
 QString AIToolExecutor::noProjectError() const
 {
     QJsonObject err; err["error"] = "No project loaded";
@@ -499,7 +599,8 @@ QVector<AIToolDef> AIToolExecutor::toolDefinitions()
     {
         AIToolDef d;
         d.name        = "get_axis_values";
-        d.description = "Read a map's X and/or Y axis breakpoints and units.";
+        d.description = "Read a map's X and Y axis breakpoints, including implicit 1-wide axes, "
+                        "with DataSrc type, scaling, storage layout and physical values.";
         QJsonObject nameProp;
         nameProp["type"]        = "string";
         nameProp["description"] = "The exact map name, or '@' followed by a mapId/address returned by list_maps.";
@@ -1949,33 +2050,26 @@ QString AIToolExecutor::toolGetMapInfo(const QJsonObject &input)
     }
     obj["scaling"] = scaling;
 
-    // X axis info
-    if (m->dimensions.x > 1) {
-        QJsonObject xAxis;
-        xAxis["inputName"] = m->xAxis.inputName;
-        xAxis["unit"]      = m->xAxis.scaling.unit;
-        xAxis["points"]    = m->xAxis.ptsCount;
-        if (!m->xAxis.fixedValues.isEmpty()) {
-            QJsonArray vals;
-            for (double v : m->xAxis.fixedValues) vals.append(v);
-            xAxis["values"] = vals;
-        }
-        obj["xAxis"] = xAxis;
+    // Axes are always present: a 1-wide dimension still has an implicit axis.
+    const int xCount = qMax(1, m->dimensions.x);
+    QJsonObject xAxis = axisMetadata(m->xAxis, xCount, m->dimensions.x <= 1);
+    QJsonArray xVals = axisStoredValueArray(m->xAxis, xCount);
+    if (xVals.isEmpty() && m->dimensions.x <= 1) {
+        xVals.append(0.0);
+        xAxis["synthetic"] = true;
     }
+    if (!xVals.isEmpty()) xAxis["values"] = xVals;
+    obj["xAxis"] = xAxis;
 
-    // Y axis info
-    if (m->dimensions.y > 1) {
-        QJsonObject yAxis;
-        yAxis["inputName"] = m->yAxis.inputName;
-        yAxis["unit"]      = m->yAxis.scaling.unit;
-        yAxis["points"]    = m->yAxis.ptsCount;
-        if (!m->yAxis.fixedValues.isEmpty()) {
-            QJsonArray vals;
-            for (double v : m->yAxis.fixedValues) vals.append(v);
-            yAxis["values"] = vals;
-        }
-        obj["yAxis"] = yAxis;
+    const int yCount = qMax(1, m->dimensions.y);
+    QJsonObject yAxis = axisMetadata(m->yAxis, yCount, m->dimensions.y <= 1);
+    QJsonArray yVals = axisStoredValueArray(m->yAxis, yCount);
+    if (yVals.isEmpty() && m->dimensions.y <= 1) {
+        yVals.append(0.0);
+        yAxis["synthetic"] = true;
     }
+    if (!yVals.isEmpty()) yAxis["values"] = yVals;
+    obj["yAxis"] = yAxis;
 
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
@@ -2185,25 +2279,34 @@ QString AIToolExecutor::toolGetAxisValues(const QJsonObject &input)
     MapInfo *m = findMap(name);
     if (!m) return mapNotFound(name);
 
-    auto readAxis = [&](const AxisInfo &axis, int count) -> QJsonObject {
-        QJsonObject ax;
-        ax["inputName"] = axis.inputName;
-        ax["unit"]      = axis.scaling.unit;
-        ax["points"]    = count;
-
+    auto readAxis = [&](const AxisInfo &axis, int count, bool implicit) -> QJsonObject {
+        QJsonObject ax = axisMetadata(axis, count, implicit);
         QJsonArray vals;
-        if (!axis.fixedValues.isEmpty()) {
-            // This tool has always reported FIX_AXIS_PAR values already
-            // physical, so do not scale them a second time.
-            for (int i = 0; i < qMin(count, (int)axis.fixedValues.size()); ++i)
-                vals.append(axis.fixedValues[i]);
+        if (axis.dataSrc == 0) {
+            // DataSrc 0 is a generated index axis (no ROM payload required).
+            for (int i = 0; i < count; ++i)
+                vals.append(axis.hasPtsAddress
+                                ? axisPhysicalValue(axis, i, false)
+                                : double(i));
+        } else if (axis.dataSrc == 8 && !axis.stringValues.isEmpty()) {
+            // DataSrc 8 is a user-defined string axis: report the labels the
+            // editor renders instead of decoding the bytes as numbers.
+            const int n = qMin(count, int(axis.stringValues.size()));
+            for (int i = 0; i < n; ++i) vals.append(axis.stringValues[i]);
+        } else if (!axis.fixedValues.isEmpty()) {
+            const int n = qMin(count, int(axis.fixedValues.size()));
+            for (int i = 0; i < n; ++i)
+                vals.append(axisPhysicalValue(axis, axis.fixedValues[i], true));
         } else if (axis.hasPtsAddress) {
             // DataSrc-aware raw axis points; scale once for display.
             const QVector<double> raw = axisRawValues(axis, targetDataConst(),
                                                       m_project->byteOrder);
             const int n = qMin(count, int(raw.size()));
             for (int i = 0; i < n; ++i)
-                vals.append(axis.scaling.toPhysical(raw[i]));
+                vals.append(axisPhysicalValue(axis, raw[i], false));
+        } else if (implicit) {
+            vals.append(0.0);
+            ax["synthetic"] = true;
         }
         if (!vals.isEmpty()) ax["values"] = vals;
         return ax;
@@ -2211,10 +2314,9 @@ QString AIToolExecutor::toolGetAxisValues(const QJsonObject &input)
 
     QJsonObject res;
     res["map"] = name;
-    if (m->dimensions.x > 1)
-        res["xAxis"] = readAxis(m->xAxis, m->dimensions.x);
-    if (m->dimensions.y > 1)
-        res["yAxis"] = readAxis(m->yAxis, m->dimensions.y);
+    // A 1-wide dimension has an implicit index axis; expose it too.
+    res["xAxis"] = readAxis(m->xAxis, qMax(1, m->dimensions.x), m->dimensions.x <= 1);
+    res["yAxis"] = readAxis(m->yAxis, qMax(1, m->dimensions.y), m->dimensions.y <= 1);
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
