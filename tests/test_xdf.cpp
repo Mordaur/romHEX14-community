@@ -38,7 +38,12 @@ static const char *kXdf =
     "</XDFCONSTANT>"
     "<XDFTABLE uniqueid=\"0x2\">"
     "<title>Tab</title>"
-    "<XDFAXIS id=\"x\"><indexcount>2</indexcount></XDFAXIS>"
+    "<XDFAXIS id=\"x\">"
+    "<indexcount>2</indexcount>"
+    "<MATH equation=\"X*0.5+1\"/>"
+    "<LABEL index=\"0\" value=\"100\"/>"
+    "<LABEL index=\"1\" value=\"200\"/>"
+    "</XDFAXIS>"
     "<XDFAXIS id=\"y\"><indexcount>1</indexcount></XDFAXIS>"
     "<XDFAXIS id=\"z\">"
     "<EMBEDDEDDATA mmedaddress=\"0x20\" mmedelementsizebits=\"8\" mmedrowcount=\"1\" mmedcolcount=\"2\" mmedtypeflags=\"0x4\"/>"
@@ -80,6 +85,11 @@ static void testImport()
     CHECK(t && t->columnMajor, "mmedtypeflags 0x04 -> column-major");
     CHECK(t && t->displayRadix == 16 && t->scaling.format == "%.1f",
           "outputtype 3 -> hex, decimalpl 1");
+    CHECK(t && t->xAxis.fixedValuesArePhysical
+              && t->xAxis.fixedValues.size() == 2
+              && t->xAxis.fixedValues[0] == 100.0
+              && t->xAxis.fixedValues[1] == 200.0,
+          "LABEL axis values stay physical despite axis MATH");
     CHECK(t && t->hasScaling && t->scaling.type == CompuMethod::Type::RationalFunction,
           "a/X+b equation imported as rational scaling");
     if (t && t->hasScaling)
