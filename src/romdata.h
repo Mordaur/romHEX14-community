@@ -131,6 +131,9 @@ struct AxisInfo {
     int         radix = 10;           // WinOLS StuetzX/Y.Radix (10/16/2)
     int         dataSrc = 1;          // WinOLS +0x2F4 DataSrc (0..8)
     QStringList stringValues;         // DataSrc==8 user-defined per-point labels
+    int         dataHeader = 0;       // WinOLS +0x2FC bytes before the axis data
+    int         skipBytes = 0;        // WinOLS +0x2F8 bytes between axis points
+    int         signatureByte = 0;    // WinOLS +0x2F0 validation marker
 
     bool hasValues() const {
         return !fixedValues.isEmpty() || hasPtsAddress;
@@ -427,14 +430,16 @@ inline QVector<double> axisRawValues(const AxisInfo &ax, const QByteArray &data,
     const int count = ax.ptsCount;
     if (!ax.hasPtsAddress || ax.ptsAddress == 0xFFFFFFFFu)
         return {};   // file offset 0 is a valid axis location
-    const int stride = qMax(1, ax.ptsDataSize);
+    const int elemSize = qMax(1, ax.ptsDataSize);
+    const int stride = elemSize + qMax(0, ax.skipBytes);
     const ByteOrder bo = axisByteOrder(ax, projectByteOrder);
     const auto *bytes = reinterpret_cast<const uint8_t *>(data.constData());
     const int len = data.size();
+    const qint64 base = qint64(ax.ptsAddress) + qMax(0, ax.dataHeader);
     auto readAt = [&](int index) -> double {
-        const qint64 off = qint64(ax.ptsAddress) + qint64(index) * stride;
+        const qint64 off = base + qint64(index) * stride;
         if (off < 0 || off + stride > len) return 0.0;
-        return readTypedRomValue(bytes, len, uint32_t(off), stride, bo,
+        return readTypedRomValue(bytes, len, uint32_t(off), elemSize, bo,
                                  ax.ptsSigned, ax.ptsDataType);
     };
     QVector<double> out(count);
@@ -448,7 +453,7 @@ inline QVector<double> axisRawValues(const AxisInfo &ax, const QByteArray &data,
         break;
     }
     case 3: {
-        double acc = (stride == 1) ? 256.0 : 65536.0;
+        double acc = (elemSize == 1) ? 256.0 : 65536.0;
         for (int i = 0; i < count; ++i) { acc -= readAt(i); out[i] = acc; }
         break;
     }
@@ -459,12 +464,12 @@ inline QVector<double> axisRawValues(const AxisInfo &ax, const QByteArray &data,
     case 7: {
         out.fill(0.0);
         for (int i = 0; i < count; ++i) {
-            const qint64 off = qint64(ax.ptsAddress) + qint64(i) * 2 * stride;
+            const qint64 off = base + qint64(i) * 2 * stride;
             if (off < 0 || off + 2 * stride > len) continue;
-            const double first = readTypedRomValue(bytes, len, uint32_t(off), stride,
+            const double first = readTypedRomValue(bytes, len, uint32_t(off), elemSize,
                                                    bo, ax.ptsSigned, ax.ptsDataType);
             const double second = readTypedRomValue(bytes, len, uint32_t(off + stride),
-                                                    stride, bo, ax.ptsSigned, ax.ptsDataType);
+                                                    elemSize, bo, ax.ptsSigned, ax.ptsDataType);
             const double value = (ax.dataSrc == 6) ? first : second;
             const double dest  = (ax.dataSrc == 6) ? second : first;
             const int idx = int(dest);

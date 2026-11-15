@@ -136,6 +136,20 @@ static void testShortBuffer()
     CHECK((same(v, {1, 2, 0, 0})), "missing points read as 0");
 }
 
+static void testHeaderAndSkip()
+{
+    qDebug() << "\n=== DataHeader / SkipBytes ===";
+    AxisInfo ax = makeAxis(1, 3, 1);
+    ax.dataHeader = 2;
+    ax.skipBytes = 1;
+    QByteArray data(16, '\0');
+    data[2] = char(11);
+    data[4] = char(22);
+    data[6] = char(33);
+    CHECK(same(axisRawValues(ax, data, ByteOrder::BigEndian), {11.0, 22.0, 33.0}),
+          "header offset + per-point stride honoured");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -148,6 +162,7 @@ int main(int argc, char **argv)
     testUserDefined();
     testEmpty();
     testShortBuffer();
+    testHeaderAndSkip();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }

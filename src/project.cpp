@@ -465,7 +465,7 @@ static void cborWriteCompuMethodFull(QCborStreamWriter &w, const CompuMethod &cm
 
 static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
 {
-    w.startMap(16);
+    w.startMap(19);
     w.append(QLatin1String("inputName"));    w.append(ax.inputName);
     w.append(QLatin1String("hasScaling"));   w.append(ax.hasScaling);
     w.append(QLatin1String("scaling"));      cborWriteCompuMethodFull(w, ax.scaling);
@@ -485,6 +485,9 @@ static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
         w.append(v);
     w.endArray();
     w.append(QLatin1String("dataSrc"));        w.append(ax.dataSrc);
+    w.append(QLatin1String("dataHeader"));    w.append(ax.dataHeader);
+    w.append(QLatin1String("axisSkip"));      w.append(ax.skipBytes);
+    w.append(QLatin1String("signatureByte")); w.append(ax.signatureByte);
     w.append(QLatin1String("stringValues"));
     w.startArray(static_cast<quint64>(ax.stringValues.size()));
     for (const QString &s : ax.stringValues)
@@ -1068,6 +1071,9 @@ static AxisInfo decodeAxisInfo(const QCborMap &m)
     ax.radix        = static_cast<int>(m[QLatin1String("radix")].toInteger(10));
     ax.fixedValuesArePhysical = m[QLatin1String("fixedPhysical")].toBool();
     ax.dataSrc = static_cast<int>(m[QLatin1String("dataSrc")].toInteger(1));
+    ax.dataHeader = static_cast<int>(m[QLatin1String("dataHeader")].toInteger(0));
+    ax.skipBytes = static_cast<int>(m[QLatin1String("axisSkip")].toInteger(0));
+    ax.signatureByte = static_cast<int>(m[QLatin1String("signatureByte")].toInteger(0));
     for (const auto &sv : m[QLatin1String("stringValues")].toArray())
         ax.stringValues.append(sv.toString());
 

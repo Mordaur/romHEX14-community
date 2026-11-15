@@ -347,8 +347,9 @@ void importAxis(const QJsonObject &o, const QString &prefix, int count,
     const int radix = parseInt(str("Radix"), 10);
     if (radix == 2 || radix == 10 || radix == 16)
         ax.radix = radix;
-    if (parseInt(str("SkipBytes"), 0) != 0)
-        warnings.append(QStringLiteral("%1: %2SkipBytes ignored").arg(mapName, prefix));
+    ax.dataHeader    = qMax(0, parseInt(str("DataHeader"), 0));
+    ax.skipBytes     = qMax(0, parseInt(str("SkipBytes"), 0));
+    ax.signatureByte = parseInt(str("SignatureByte"), -1);
 }
 
 // ── Per-axis export ──────────────────────────────────────────────────────────
@@ -367,14 +368,14 @@ void exportAxis(QJsonObject &o, const QString &prefix, const AxisInfo &ax,
     QString unit = ax.scaling.unit;
     if (unit.isEmpty()) unit = QStringLiteral("-");
 
-    put("DataHeader",    QStringLiteral("0"));
+    put("DataHeader",    QString::number(ax.dataHeader));
     put("Factor",        formatDecimal(factor, 6, opt.decimalComma));
     put("IdName",        ax.inputName);
     put("Offset",        formatDecimal(offset, 6, opt.decimalComma));
     put("Precision",     QString::number(prec));
     put("Radix",         QString::number(ax.radix));
-    put("SignatureByte", QStringLiteral("0x-1"));
-    put("SkipBytes",     QStringLiteral("0"));
+    put("SignatureByte", QStringLiteral("0x%1").arg(ax.signatureByte, 0, 16));
+    put("SkipBytes",     QString::number(ax.skipBytes));
     put("Unit",          unit);
     put("bBackwards",    ax.reverse ? QStringLiteral("1") : QStringLiteral("0"));
     put("bReciprocal",   reciprocal ? QStringLiteral("1") : QStringLiteral("0"));
