@@ -5,6 +5,7 @@
  */
 
 #include "edit/MapFingerprint.h"
+#include "mapvaluecodec.h"
 
 #include <QtMath>
 #include <algorithm>
@@ -15,19 +16,6 @@ namespace {
 constexpr int kHistBuckets = 32;
 constexpr int kDerivBuckets = 64;
 constexpr int kDerivCenter  = 32;        // map [-32..+31] → [0..63]
-
-double readCell(const uint8_t *raw, int dz, int off, int len, ByteOrder bo,
-                bool isSigned)
-{
-    if (off + dz > len) return 0.0;
-    uint32_t v = readRomValue(raw, len, off, dz, bo);
-    if (isSigned) {
-        if (dz == 1) return static_cast<int8_t>(v);
-        if (dz == 2) return static_cast<int16_t>(v);
-        if (dz == 4) return static_cast<int32_t>(v);
-    }
-    return static_cast<double>(v);
-}
 
 }  // namespace
 
@@ -44,18 +32,27 @@ MapFingerprint computeFor(const QByteArray &rom, const MapInfo &m, ByteOrder bo)
     fp.derivative.fill(0.0f, kDerivBuckets);
     if (m.length <= 0 || m.dataSize <= 0) return fp;
     if (m.address + m.length > static_cast<uint32_t>(rom.size())) return fp;
-    const uint8_t *raw = reinterpret_cast<const uint8_t *>(rom.constData())
-                          + m.address;
-    const int dz = m.dataSize;
+    const int rows = qMax(1, m.dimensions.y);
+    const int cols = qMax(1, m.dimensions.x);
     QVector<double> values;
-    values.reserve(m.length / dz);
+    values.reserve(rows * cols);
     double mn =  std::numeric_limits<double>::max();
     double mx = -std::numeric_limits<double>::max();
-    for (int off = 0; off + dz <= m.length; off += dz) {
-        double v = readCell(raw, dz, off, m.length, bo, m.dataSigned);
-        values.append(v);
-        mn = std::min(mn, v);
-        mx = std::max(mx, v);
+
+    // Map-link selectors are not applied: computeFor() receives a single map
+    // and no project map list.  Fingerprints compare the stored cell shape,
+    // not engineering units, so rawValue is used deliberately.
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            const CodecResult value = MapValueCodec::decode(
+                rom, m.cellOffset(r, c), m, bo);
+            if (value.status == CodecStatus::InvalidRange) continue;
+            const double v = value.rawValue;
+            if (!std::isfinite(v)) continue;
+            values.append(v);
+            mn = std::min(mn, v);
+            mx = std::max(mx, v);
+        }
     }
     if (values.isEmpty()) return fp;
     double range = mx - mn;

@@ -5,6 +5,7 @@
  */
 
 #include "io/MapListExporter.h"
+#include "mapvaluecodec.h"
 #include "project.h"
 #include "romdata.h"
 
@@ -44,13 +45,9 @@ Stats statsForMap(const Project &p, const MapInfo &m)
     const QByteArray &orig = p.originalData;
     if (cur.isEmpty() || m.length <= 0 || m.dataSize <= 0) return st;
     const auto bo = p.byteOrder;
-    const auto *raw = reinterpret_cast<const uint8_t *>(cur.constData());
-    const auto *origRaw = orig.size() == cur.size()
-                              ? reinterpret_cast<const uint8_t *>(orig.constData())
-                              : nullptr;
-    const int n  = m.length;
-    const int dz = m.dataSize;
-    if (m.address + n > static_cast<uint32_t>(cur.size())) return st;
+    const bool haveOrig = orig.size() == cur.size();
+    const int rows = qMax(1, m.dimensions.y);
+    const int cols = qMax(1, m.dimensions.x);
 
     double mn = std::numeric_limits<double>::max();
     double mx = std::numeric_limits<double>::lowest();
@@ -58,23 +55,23 @@ Stats statsForMap(const Project &p, const MapInfo &m)
     int cells = 0;
     int mods  = 0;
 
-    for (int off = 0; off + dz <= n; off += dz) {
-        uint32_t v = readRomValue(raw + m.address, n, off, dz, bo);
-        double phys = static_cast<double>(v);
-        if (m.dataSigned) {
-            if (dz == 1) phys = static_cast<int8_t>(v);
-            else if (dz == 2) phys = static_cast<int16_t>(v);
-            else if (dz == 4) phys = static_cast<int32_t>(v);
-        }
-        if (m.hasScaling) phys = m.scaling.toPhysical(phys);
-        mn = std::min(mn, phys);
-        mx = std::max(mx, phys);
-        sum += phys;
-        ++cells;
-        if (origRaw) {
-            for (int b = 0; b < dz; ++b) {
-                if (raw[m.address + off + b] != origRaw[m.address + off + b]) {
-                    ++mods; break;
+    // Map-link selectors are not applied here: this exporter reports stored
+    // cell values and has no per-cell link context.
+    for (int r = 0; r < rows; ++r) {
+        for (int c = 0; c < cols; ++c) {
+            const uint32_t off = m.cellOffset(r, c);
+            const CodecResult value = MapValueCodec::decode(cur, off, m, bo);
+            if (!value.isUsable()) continue;
+            const double phys = value.physicalValue;
+            mn = std::min(mn, phys);
+            mx = std::max(mx, phys);
+            sum += phys;
+            ++cells;
+            if (haveOrig) {
+                const CodecResult old = MapValueCodec::decode(orig, off, m, bo);
+                if (old.status != CodecStatus::InvalidRange
+                    && old.rawBits != value.rawBits) {
+                    ++mods;
                 }
             }
         }
@@ -151,7 +148,6 @@ bool toJson(const Project &p, const QString &path, QString *err)
     QJsonArray maps;
     const QByteArray &cur = p.currentData;
     const auto bo = p.byteOrder;
-    const auto *raw = reinterpret_cast<const uint8_t *>(cur.constData());
 
     for (const MapInfo &m : p.maps) {
         QJsonObject mo;
@@ -178,20 +174,24 @@ bool toJson(const Project &p, const QString &path, QString *err)
         mo.insert("yAxis", yaxis);
 
         // Cell array — physical values if the map has scaling, else raw.
+        // Map links are not applied here (no per-cell link context).
         QJsonArray cells;
         if (m.length > 0 && m.dataSize > 0
             && m.address + m.length <= static_cast<uint32_t>(cur.size())) {
-            for (int off = 0; off + m.dataSize <= m.length; off += m.dataSize) {
-                uint32_t v = readRomValue(raw + m.address, m.length, off,
-                                          m.dataSize, bo);
-                double phys = static_cast<double>(v);
-                if (m.dataSigned) {
-                    if (m.dataSize == 1) phys = static_cast<int8_t>(v);
-                    else if (m.dataSize == 2) phys = static_cast<int16_t>(v);
-                    else if (m.dataSize == 4) phys = static_cast<int32_t>(v);
+            const int rows = qMax(1, m.dimensions.y);
+            const int cols = qMax(1, m.dimensions.x);
+            bool complete = true;
+            for (int r = 0; r < rows && complete; ++r) {
+                for (int c = 0; c < cols; ++c) {
+                    const CodecResult value = MapValueCodec::decode(
+                        cur, m.cellOffset(r, c), m, bo);
+                    if (value.status == CodecStatus::InvalidRange) {
+                        complete = false;
+                        cells = QJsonArray();
+                        break;
+                    }
+                    cells.append(value.physicalValue);
                 }
-                if (m.hasScaling) phys = m.scaling.toPhysical(phys);
-                cells.append(phys);
             }
         }
         mo.insert("cells", cells);

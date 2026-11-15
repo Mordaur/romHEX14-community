@@ -5,6 +5,7 @@
  */
 
 #include "aitoolexecutor.h"
+#include "mapvaluecodec.h"
 
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -59,6 +60,66 @@ uint32_t AIToolExecutor::mapOffsetInTarget(const MapInfo &m) const
             return lr.mapOffsets[m.name] + m.mapDataOffset;
     }
     return m.address + m.mapDataOffset;
+}
+
+// The AI tools address ROM data blocks directly (the active target may be a
+// linked ROM), while MapValueCodec addresses cells relative to
+// map.cellDataStart().  Re-base a map onto the block being read or written.
+static MapInfo rebasedMap(const MapInfo &map, uint32_t baseOff)
+{
+    MapInfo local = map;
+    local.address = baseOff;
+    local.mapDataOffset = 0;
+    return local;
+}
+
+static CodecResult decodeCell(const MapInfo &map, const QByteArray &romData,
+                              uint32_t baseOff, int row, int col,
+                              ByteOrder byteOrder)
+{
+    const MapInfo local = rebasedMap(map, baseOff);
+    return MapValueCodec::decode(romData, local.cellOffset(row, col), local,
+                                 byteOrder);
+}
+
+// Write one codec-encoded cell.  Unusable results (NaN, non-invertible
+// scaling, out-of-range cells) are refused instead of being written as zero.
+static bool writeCell(QByteArray &romData, const MapInfo &map, uint32_t baseOff,
+                      int row, int col, const CodecResult &value)
+{
+    if (!value.isUsable() || value.rawBytes.isEmpty()) return false;
+    const MapInfo local = rebasedMap(map, baseOff);
+    const uint32_t off = local.cellOffset(row, col);
+    if (qint64(off) + value.rawBytes.size() > romData.size()) return false;
+    std::memcpy(romData.data() + off, value.rawBytes.constData(),
+                value.rawBytes.size());
+    return true;
+}
+
+// Axis points form a flat 1×N sequence.  Model that as a map so the codec
+// applies the axis storage type, signedness, byte order and scaling.
+static MapInfo axisCellMap(const AxisInfo &axis)
+{
+    MapInfo map;
+    map.name = axis.inputName;
+    map.type = QStringLiteral("CURVE");
+    map.address = axis.ptsAddress;
+    map.mapDataOffset = 0;
+    map.dataSize = qMax(1, axis.ptsDataSize);
+    map.dataSigned = axis.ptsSigned;
+    map.dimensions.x = qMax(1, axis.ptsCount);
+    map.dimensions.y = 1;
+    // Axis datatype codes 8/9 mean plain u8 (see AxisInfo), whereas the same
+    // codes on MapInfo mean packed bit cells, which the codec refuses to
+    // write.  Normalise axis u8 to code 1 so codec writes stay available.
+    map.cellDataType = (axis.ptsDataType == 8 || axis.ptsDataType == 9)
+        ? 1u : axis.ptsDataType;
+    map.cellBigEndian = axis.ptsBigEndian;
+    map.scaling = axis.scaling;
+    map.hasScaling = axis.hasScaling;
+    map.length = map.dataSize * map.dimensions.x;
+    map.columnMajor = false;
+    return map;
 }
 
 QString AIToolExecutor::noProjectError() const
@@ -1562,9 +1623,6 @@ QString AIToolExecutor::toolGetProjectInfo()
 static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOrder byteOrder,
                              uint32_t baseOff)
 {
-    const auto *data = reinterpret_cast<const uint8_t *>(romData.constData());
-    int dataLen = romData.size();
-
     int cols = qMin(m.dimensions.x, 64);
     int rows = qMin(m.dimensions.y, 64);
 
@@ -1572,16 +1630,8 @@ static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOr
     for (int r = 0; r < rows; ++r) {
         QJsonArray rowArr;
         for (int c = 0; c < cols; ++c) {
-            int cellIdx;
-            if (m.columnMajor)
-                cellIdx = c * m.dimensions.y + r;
-            else
-                cellIdx = r * m.dimensions.x + c;
-            uint32_t offset = baseOff + (uint32_t)(cellIdx * m.dataSize);
-            uint32_t raw = readRomValue(data, dataLen, offset, m.dataSize, byteOrder);
-            double phys = m.scaling.toPhysical(signExtendRaw(raw, m.dataSize, m.dataSigned));
-            // Round to 6 significant figures to keep JSON compact
-            rowArr.append(QJsonValue(phys));
+            const CodecResult value = decodeCell(m, romData, baseOff, r, c, byteOrder);
+            rowArr.append(QJsonValue(value.physicalValue));
         }
         rowsArr.append(rowArr);
     }
@@ -1799,11 +1849,10 @@ QString AIToolExecutor::toolCompareMapValues(const QJsonObject &input)
     MapInfo *m = findMap(name);
     if (!m) return mapNotFound(name);
 
-    const auto *curData  = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    const auto *origData = reinterpret_cast<const uint8_t *>(m_project->originalData.constData());
-    int dataLen = targetDataConst().size();
-    int origLen = m_project->originalData.size();
+    const QByteArray &curRom = targetDataConst();
+    const QByteArray &origRom = m_project->originalData;
     uint32_t baseOff = mapOffsetInTarget(*m);
+    uint32_t origBase = m->address + m->mapDataOffset;
     int cols = m->dimensions.x;
     int rows = m->dimensions.y;
 
@@ -1812,15 +1861,15 @@ QString AIToolExecutor::toolCompareMapValues(const QJsonObject &input)
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
+            const CodecResult cur = decodeCell(*m, curRom, baseOff, r, c,
+                                               m_project->byteOrder);
+            const CodecResult orig = decodeCell(*m, origRom, origBase, r, c,
+                                                m_project->byteOrder);
+            if (!cur.isUsable() || !orig.isUsable()) continue;
 
-            uint32_t curRaw  = readRomValue(curData,  dataLen,  off, m->dataSize, m_project->byteOrder);
-            uint32_t origRaw = readRomValue(origData, origLen,  off, m->dataSize, m_project->byteOrder);
-
-            if (curRaw != origRaw) {
-                double curPhys  = m->scaling.toPhysical(signExtendRaw(curRaw, m->dataSize, m->dataSigned));
-                double origPhys = m->scaling.toPhysical(signExtendRaw(origRaw, m->dataSize, m->dataSigned));
+            if (cur.rawBits != orig.rawBits) {
+                double curPhys  = cur.physicalValue;
+                double origPhys = orig.physicalValue;
                 QJsonObject d;
                 d["row"]      = r;
                 d["col"]      = c;
@@ -1856,8 +1905,7 @@ QString AIToolExecutor::toolGetMapStatistics(const QJsonObject &input)
     MapInfo *m = findMap(name);
     if (!m) return mapNotFound(name);
 
-    const auto *data = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t baseOff = mapOffsetInTarget(*m);
     int cols = m->dimensions.x;
     int rows = m->dimensions.y;
@@ -1869,10 +1917,9 @@ QString AIToolExecutor::toolGetMapStatistics(const QJsonObject &input)
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t raw = readRomValue(data, dataLen, off, m->dataSize, m_project->byteOrder);
-            double phys = m->scaling.toPhysical(signExtendRaw(raw, m->dataSize, m->dataSigned));
+            const CodecResult cell = decodeCell(*m, romData, baseOff, r, c,
+                                                m_project->byteOrder);
+            double phys = cell.physicalValue;
             values.append(phys);
             sum += phys;
             if (phys < minVal) minVal = phys;
@@ -1991,9 +2038,6 @@ QString AIToolExecutor::toolGetAxisValues(const QJsonObject &input)
     MapInfo *m = findMap(name);
     if (!m) return mapNotFound(name);
 
-    const auto *data = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
-
     auto readAxis = [&](const AxisInfo &axis, int count) -> QJsonObject {
         QJsonObject ax;
         ax["inputName"] = axis.inputName;
@@ -2002,16 +2046,17 @@ QString AIToolExecutor::toolGetAxisValues(const QJsonObject &input)
 
         QJsonArray vals;
         if (!axis.fixedValues.isEmpty()) {
+            // This tool has always reported FIX_AXIS_PAR values already
+            // physical, so do not scale them a second time.
             for (int i = 0; i < qMin(count, (int)axis.fixedValues.size()); ++i)
                 vals.append(axis.fixedValues[i]);
         } else if (axis.hasPtsAddress) {
-            uint32_t addr = axis.ptsAddress;
-            for (int i = 0; i < count; ++i) {
-                uint32_t off = addr + (uint32_t)(i * axis.ptsDataSize);
-                uint32_t raw = readRomValue(data, dataLen, off, axis.ptsDataSize, m_project->byteOrder);
-                double phys = axis.scaling.toPhysical(signExtendRaw(raw, axis.ptsDataSize, axis.ptsSigned));
-                vals.append(phys);
-            }
+            // DataSrc-aware raw axis points; scale once for display.
+            const QVector<double> raw = axisRawValues(axis, targetDataConst(),
+                                                      m_project->byteOrder);
+            const int n = qMin(count, int(raw.size()));
+            for (int i = 0; i < n; ++i)
+                vals.append(axis.scaling.toPhysical(raw[i]));
         }
         if (!vals.isEmpty()) ax["values"] = vals;
         return ax;
@@ -2072,8 +2117,7 @@ QString AIToolExecutor::toolFindMapsByValue(const QJsonObject &input)
     double minVal = input["min"].toDouble();
     double maxVal = input["max"].toDouble();
 
-    const auto *data = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
 
     QJsonArray results;
     for (const MapInfo &m : m_project->maps) {
@@ -2085,11 +2129,10 @@ QString AIToolExecutor::toolFindMapsByValue(const QJsonObject &input)
 
         for (int r = 0; r < rows && !found; ++r) {
             for (int c = 0; c < cols; ++c) {
-                int cellIdx = m.columnMajor ? (c * rows + r) : (r * cols + c);
-                uint32_t off = baseOff + (uint32_t)(cellIdx * m.dataSize);
-                if ((int)(off + m.dataSize) > dataLen) continue;
-                uint32_t raw = readRomValue(data, dataLen, off, m.dataSize, m_project->byteOrder);
-                double phys = m.scaling.toPhysical(signExtendRaw(raw, m.dataSize, m.dataSigned));
+                const CodecResult cell = decodeCell(m, romData, baseOff, r, c,
+                                                    m_project->byteOrder);
+                if (!cell.isUsable()) continue;
+                double phys = cell.physicalValue;
                 if (phys >= minVal && phys <= maxVal) {
                     ++matchCount;
                     found = true;
@@ -2125,10 +2168,8 @@ QString AIToolExecutor::toolGetAllChangesSummary()
         return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
 
-    const auto *curData  = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    const auto *origData = reinterpret_cast<const uint8_t *>(m_project->originalData.constData());
-    int curLen  = targetDataConst().size();
-    int origLen = m_project->originalData.size();
+    const QByteArray &curRom = targetDataConst();
+    const QByteArray &origRom = m_project->originalData;
 
     QJsonArray changes;
     int totalChanged = 0;
@@ -2143,16 +2184,14 @@ QString AIToolExecutor::toolGetAllChangesSummary()
 
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
-                int cellIdx = m.columnMajor ? (c * rows + r) : (r * cols + c);
-                uint32_t curOff  = baseOff + (uint32_t)(cellIdx * m.dataSize);
-                uint32_t origOff = origBase + (uint32_t)(cellIdx * m.dataSize);
-                if ((int)(curOff + m.dataSize) > curLen) continue;
-                if ((int)(origOff + m.dataSize) > origLen) continue;
+                const CodecResult cur = decodeCell(m, curRom, baseOff, r, c,
+                                                   m_project->byteOrder);
+                const CodecResult orig = decodeCell(m, origRom, origBase, r, c,
+                                                    m_project->byteOrder);
+                if (!cur.isUsable() || !orig.isUsable()) continue;
 
-                uint32_t curRaw  = readRomValue(curData,  curLen,  curOff,  m.dataSize, m_project->byteOrder);
-                uint32_t origRaw = readRomValue(origData, origLen, origOff, m.dataSize, m_project->byteOrder);
-                if (curRaw != origRaw) {
-                    double delta = m.scaling.toPhysical(signExtendRaw(curRaw, m.dataSize, m.dataSigned)) - m.scaling.toPhysical(signExtendRaw(origRaw, m.dataSize, m.dataSigned));
+                if (cur.rawBits != orig.rawBits) {
+                    double delta = cur.physicalValue - orig.physicalValue;
                     if (delta < minDelta) minDelta = delta;
                     if (delta > maxDelta) maxDelta = delta;
                     ++cellsChanged;
@@ -2280,10 +2319,8 @@ QString AIToolExecutor::toolCompareWithLinkedRom(const QJsonObject &input)
         return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
 
-    const auto *curData = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    const auto *lrData  = reinterpret_cast<const uint8_t *>(lr.data.constData());
-    int curLen = targetDataConst().size();
-    int lrLen  = lr.data.size();
+    const QByteArray &curRom = targetDataConst();
+    const QByteArray &lrRom = lr.data;
 
     uint32_t curBase = mapOffsetInTarget(*m);
     uint32_t lrBase  = lr.mapOffsets[m->name] + m->mapDataOffset;
@@ -2293,21 +2330,18 @@ QString AIToolExecutor::toolCompareWithLinkedRom(const QJsonObject &input)
     QJsonArray diffs;
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t curOff = curBase + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t lrOff  = lrBase  + (uint32_t)(cellIdx * m->dataSize);
-            if ((int)(curOff + m->dataSize) > curLen) continue;
-            if ((int)(lrOff + m->dataSize) > lrLen) continue;
+            const CodecResult cur = decodeCell(*m, curRom, curBase, r, c,
+                                               m_project->byteOrder);
+            const CodecResult linked = decodeCell(*m, lrRom, lrBase, r, c,
+                                                  m_project->byteOrder);
+            if (!cur.isUsable() || !linked.isUsable()) continue;
 
-            uint32_t curRaw = readRomValue(curData, curLen, curOff, m->dataSize, m_project->byteOrder);
-            uint32_t lrRaw  = readRomValue(lrData,  lrLen,  lrOff,  m->dataSize, m_project->byteOrder);
-
-            if (curRaw != lrRaw) {
+            if (cur.rawBits != linked.rawBits) {
                 QJsonObject d;
                 d["row"]      = r;
                 d["col"]      = c;
-                d["current"]  = m->scaling.toPhysical(signExtendRaw(curRaw, m->dataSize, m->dataSigned));
-                d["linked"]   = m->scaling.toPhysical(signExtendRaw(lrRaw, m->dataSize, m->dataSigned));
+                d["current"]  = cur.physicalValue;
+                d["linked"]   = linked.physicalValue;
                 diffs.append(d);
             }
         }
@@ -2438,8 +2472,7 @@ QString AIToolExecutor::toolSetMapValues(const QJsonObject &input)
     QVector<QVector<double>> proposed(rows, QVector<double>(cols, 0.0));
     QVector<QVector<double>> current(rows, QVector<double>(cols, 0.0));
 
-    const auto *data = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t baseOff = mapOffsetInTarget(*m);
 
     for (int r = 0; r < rows; ++r) {
@@ -2451,10 +2484,9 @@ QString AIToolExecutor::toolSetMapValues(const QJsonObject &input)
     }
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * m->dimensions.y + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t raw = readRomValue(data, dataLen, off, m->dataSize, m_project->byteOrder);
-            current[r][c] = m->scaling.toPhysical(signExtendRaw(raw, m->dataSize, m->dataSigned));
+            const CodecResult cell = decodeCell(*m, romData, baseOff, r, c,
+                                                m_project->byteOrder);
+            current[r][c] = cell.physicalValue;
         }
     }
 
@@ -2541,26 +2573,15 @@ QString AIToolExecutor::toolSetMapValues(const QJsonObject &input)
     ensureVersionSnapshot("AI edit: " + mapName);
 
     // Write values
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
     int writtenCells = 0;
     for (int r = 0; r < rows; ++r) {
         QJsonArray rowArr = newRowsJson[r].toArray();
         int effCols = qMin((int)rowArr.size(), cols);
         for (int c = 0; c < effCols; ++c) {
-            double phys = proposed[r][c];
-            uint32_t raw;
-            if (m->dataSigned) {
-                double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-                double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-                raw = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(phys)), maxS);
-            } else {
-                raw = (uint32_t)qRound(m->scaling.toRaw(phys));
-            }
-            int cellIdx  = m->columnMajor ? (c * m->dimensions.y + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            writeRomValue(rawData, targetDataConst().size(), off, m->dataSize,
-                          m_project->byteOrder, raw);
-            ++writtenCells;
+            const CodecResult encoded = MapValueCodec::physicalToBytes(
+                proposed[r][c], *m, m_project->byteOrder);
+            if (writeCell(targetData(), *m, baseOff, r, c, encoded))
+                ++writtenCells;
         }
     }
     m_project->modified = true;
@@ -2595,13 +2616,10 @@ QString AIToolExecutor::toolSetCellValue(const QJsonObject &input)
     }
 
     // Read current value
-    const auto *data = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
     uint32_t baseOff = mapOffsetInTarget(*m);
-    int cellIdx      = m->columnMajor ? (col * m->dimensions.y + row) : (row * m->dimensions.x + col);
-    uint32_t off     = baseOff + (uint32_t)(cellIdx * m->dataSize);
-    uint32_t rawVal  = readRomValue(data, dataLen, off, m->dataSize, m_project->byteOrder);
-    double curPhys   = m->scaling.toPhysical(signExtendRaw(rawVal, m->dataSize, m->dataSigned));
+    const CodecResult current = decodeCell(*m, targetDataConst(), baseOff, row,
+                                           col, m_project->byteOrder);
+    double curPhys = current.physicalValue;
 
     QString question = QString(
         "AI wants to modify <b>%1</b> cell [row %2, col %3]:\n\n"
@@ -2625,19 +2643,19 @@ QString AIToolExecutor::toolSetCellValue(const QJsonObject &input)
         return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
     }
 
+    const CodecResult encoded = MapValueCodec::physicalToBytes(
+        newPhys, *m, m_project->byteOrder);
+    if (!encoded.isUsable()) {
+        QJsonObject err; err["error"] = encoded.message;
+        return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
+    }
+
     ensureVersionSnapshot(QString("AI cell edit: %1[%2,%3]").arg(mapName).arg(row).arg(col));
 
-    uint32_t newRaw;
-    if (m->dataSigned) {
-        double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-        double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-        newRaw = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(newPhys)), maxS);
-    } else {
-        newRaw = (uint32_t)qRound(m->scaling.toRaw(newPhys));
+    if (!writeCell(targetData(), *m, baseOff, row, col, encoded)) {
+        QJsonObject err; err["error"] = "Cell lies outside the ROM data";
+        return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
-    writeRomValue(reinterpret_cast<uint8_t *>(targetData().data()),
-                  targetDataConst().size(), off, m->dataSize,
-                  m_project->byteOrder, newRaw);
     m_project->modified = true;
     emit projectModified();
 
@@ -2690,25 +2708,22 @@ QString AIToolExecutor::toolZeroMap(const QJsonObject &input)
         return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
     }
 
+    const CodecResult encodedZero = MapValueCodec::physicalToBytes(
+        0.0, *m, m_project->byteOrder);
+    if (!encodedZero.isUsable()) {
+        QJsonObject err; err["error"] = encodedZero.message;
+        return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
+    }
+
     ensureVersionSnapshot("AI zero: " + mapName);
 
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
     uint32_t baseOff = mapOffsetInTarget(*m);
+    int writtenCells = 0;
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t rawZero;
-            if (m->dataSigned) {
-                double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-                double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-                rawZero = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(0.0)), maxS);
-            } else {
-                rawZero = (uint32_t)qRound(m->scaling.toRaw(0.0));
-            }
-            writeRomValue(rawData, targetDataConst().size(), off, m->dataSize,
-                          m_project->byteOrder, rawZero);
+            if (writeCell(targetData(), *m, baseOff, r, c, encodedZero))
+                ++writtenCells;
         }
     }
     m_project->modified = true;
@@ -2717,7 +2732,7 @@ QString AIToolExecutor::toolZeroMap(const QJsonObject &input)
     QJsonObject res;
     res["success"]      = true;
     res["map"]          = mapName;
-    res["cellsWritten"] = rows * cols;
+    res["cellsWritten"] = writtenCells;
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
@@ -2766,27 +2781,19 @@ QString AIToolExecutor::toolScaleMapValues(const QJsonObject &input)
 
     ensureVersionSnapshot(QString("AI scale %1 ×%2").arg(mapName).arg(factor));
 
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
-    const auto *constData = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t baseOff = mapOffsetInTarget(*m);
+    int writtenCells = 0;
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t curRaw = readRomValue(constData, dataLen, off, m->dataSize, m_project->byteOrder);
-            double curPhys  = m->scaling.toPhysical(signExtendRaw(curRaw, m->dataSize, m->dataSigned));
-            double newPhys  = curPhys * factor;
-            uint32_t newRaw;
-            if (m->dataSigned) {
-                double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-                double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-                newRaw = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(newPhys)), maxS);
-            } else {
-                newRaw = (uint32_t)qRound(m->scaling.toRaw(newPhys));
-            }
-            writeRomValue(rawData, dataLen, off, m->dataSize, m_project->byteOrder, newRaw);
+            const CodecResult cur = decodeCell(*m, romData, baseOff, r, c,
+                                               m_project->byteOrder);
+            if (!cur.isUsable()) continue;
+            const CodecResult encoded = MapValueCodec::physicalToBytes(
+                cur.physicalValue * factor, *m, m_project->byteOrder);
+            if (writeCell(targetData(), *m, baseOff, r, c, encoded))
+                ++writtenCells;
         }
     }
     m_project->modified = true;
@@ -2796,7 +2803,7 @@ QString AIToolExecutor::toolScaleMapValues(const QJsonObject &input)
     res["success"]      = true;
     res["map"]          = mapName;
     res["factor"]       = factor;
-    res["cellsWritten"] = rows * cols;
+    res["cellsWritten"] = writtenCells;
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
@@ -2886,24 +2893,21 @@ QString AIToolExecutor::toolFillMap(const QJsonObject &input)
         return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
     }
 
-    ensureVersionSnapshot("AI fill: " + mapName);
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
-    uint32_t baseOff = mapOffsetInTarget(*m);
-    uint32_t rawVal;
-    if (m->dataSigned) {
-        double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-        double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-        rawVal = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(fillVal)), maxS);
-    } else {
-        rawVal = (uint32_t)qRound(m->scaling.toRaw(fillVal));
+    const CodecResult encoded = MapValueCodec::physicalToBytes(
+        fillVal, *m, m_project->byteOrder);
+    if (!encoded.isUsable()) {
+        QJsonObject err; err["error"] = encoded.message;
+        return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
+
+    ensureVersionSnapshot("AI fill: " + mapName);
+    uint32_t baseOff = mapOffsetInTarget(*m);
+    int writtenCells = 0;
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            writeRomValue(rawData, targetDataConst().size(), off, m->dataSize,
-                          m_project->byteOrder, rawVal);
+            if (writeCell(targetData(), *m, baseOff, r, c, encoded))
+                ++writtenCells;
         }
     }
     m_project->modified = true;
@@ -2913,7 +2917,7 @@ QString AIToolExecutor::toolFillMap(const QJsonObject &input)
     res["success"]      = true;
     res["map"]          = mapName;
     res["fillValue"]    = fillVal;
-    res["cellsWritten"] = rows * cols;
+    res["cellsWritten"] = writtenCells;
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
@@ -2958,27 +2962,19 @@ QString AIToolExecutor::toolOffsetMapValues(const QJsonObject &input)
     }
 
     ensureVersionSnapshot(QString("AI offset %1 %2").arg(mapName).arg(desc));
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
-    const auto *constData = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t baseOff = mapOffsetInTarget(*m);
+    int writtenCells = 0;
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t curRaw = readRomValue(constData, dataLen, off, m->dataSize, m_project->byteOrder);
-            double curPhys  = m->scaling.toPhysical(signExtendRaw(curRaw, m->dataSize, m->dataSigned));
-            double newPhys  = curPhys + offset;
-            uint32_t newRaw;
-            if (m->dataSigned) {
-                double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-                double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-                newRaw = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(newPhys)), maxS);
-            } else {
-                newRaw = (uint32_t)qRound(m->scaling.toRaw(newPhys));
-            }
-            writeRomValue(rawData, dataLen, off, m->dataSize, m_project->byteOrder, newRaw);
+            const CodecResult cur = decodeCell(*m, romData, baseOff, r, c,
+                                               m_project->byteOrder);
+            if (!cur.isUsable()) continue;
+            const CodecResult encoded = MapValueCodec::physicalToBytes(
+                cur.physicalValue + offset, *m, m_project->byteOrder);
+            if (writeCell(targetData(), *m, baseOff, r, c, encoded))
+                ++writtenCells;
         }
     }
     m_project->modified = true;
@@ -2988,7 +2984,7 @@ QString AIToolExecutor::toolOffsetMapValues(const QJsonObject &input)
     res["success"]      = true;
     res["map"]          = mapName;
     res["offset"]       = offset;
-    res["cellsWritten"] = rows * cols;
+    res["cellsWritten"] = writtenCells;
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
@@ -3021,30 +3017,22 @@ QString AIToolExecutor::toolClampMapValues(const QJsonObject &input)
     }
 
     ensureVersionSnapshot(QString("AI clamp %1 [%2,%3]").arg(mapName).arg(minVal).arg(maxVal));
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
-    const auto *constData = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t baseOff = mapOffsetInTarget(*m);
     int clamped = 0;
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t curRaw = readRomValue(constData, dataLen, off, m->dataSize, m_project->byteOrder);
-            double curPhys  = m->scaling.toPhysical(signExtendRaw(curRaw, m->dataSize, m->dataSigned));
-            double newPhys  = qBound(minVal, curPhys, maxVal);
+            const CodecResult cur = decodeCell(*m, romData, baseOff, r, c,
+                                               m_project->byteOrder);
+            if (!cur.isUsable()) continue;
+            double curPhys = cur.physicalValue;
+            double newPhys = qBound(minVal, curPhys, maxVal);
             if (qAbs(newPhys - curPhys) > 1e-9) {
-                uint32_t newRaw;
-                if (m->dataSigned) {
-                    double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-                    double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-                    newRaw = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(newPhys)), maxS);
-                } else {
-                    newRaw = (uint32_t)qRound(m->scaling.toRaw(newPhys));
-                }
-                writeRomValue(rawData, dataLen, off, m->dataSize, m_project->byteOrder, newRaw);
-                ++clamped;
+                const CodecResult encoded = MapValueCodec::physicalToBytes(
+                    newPhys, *m, m_project->byteOrder);
+                if (writeCell(targetData(), *m, baseOff, r, c, encoded))
+                    ++clamped;
             }
         }
     }
@@ -3097,34 +3085,28 @@ QString AIToolExecutor::toolCopyMapValues(const QJsonObject &input)
 
     ensureVersionSnapshot(QString("AI copy %1 → %2").arg(srcName, dstName));
 
-    const auto *constData = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     int cols = src->dimensions.x;
     int rows = src->dimensions.y;
     uint32_t srcBase = src->address + src->mapDataOffset;
     uint32_t dstBase = dst->address + dst->mapDataOffset;
+    // Convert through physical if the storage or scaling differs.
+    const bool convertThroughPhysical =
+        src->dataSize != dst->dataSize || src->scaling.type != dst->scaling.type;
+    int copied = 0;
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int srcIdx = src->columnMajor ? (c * rows + r) : (r * cols + c);
-            int dstIdx = dst->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t srcOff = srcBase + (uint32_t)(srcIdx * src->dataSize);
-            uint32_t dstOff = dstBase + (uint32_t)(dstIdx * dst->dataSize);
-
-            uint32_t raw = readRomValue(constData, dataLen, srcOff, src->dataSize, m_project->byteOrder);
-            // Convert through physical if data sizes differ
-            if (src->dataSize != dst->dataSize || src->scaling.type != dst->scaling.type) {
-                double phys = src->scaling.toPhysical(signExtendRaw(raw, src->dataSize, src->dataSigned));
-                if (dst->dataSigned) {
-                    double minS = (dst->dataSize == 1) ? -128.0 : (dst->dataSize == 4) ? -2147483648.0 : -32768.0;
-                    double maxS = (dst->dataSize == 1) ? 127.0 : (dst->dataSize == 4) ? 2147483647.0 : 32767.0;
-                    raw = (uint32_t)(int32_t)qBound(minS, std::round(dst->scaling.toRaw(phys)), maxS);
-                } else {
-                    raw = (uint32_t)qRound(dst->scaling.toRaw(phys));
-                }
-            }
-            writeRomValue(rawData, dataLen, dstOff, dst->dataSize, m_project->byteOrder, raw);
+            const CodecResult srcCell = decodeCell(*src, romData, srcBase, r, c,
+                                                   m_project->byteOrder);
+            if (!srcCell.isUsable()) continue;
+            const CodecResult encoded = convertThroughPhysical
+                ? MapValueCodec::physicalToBytes(srcCell.physicalValue, *dst,
+                                                 m_project->byteOrder)
+                : MapValueCodec::rawToBytes(srcCell.rawValue, *dst,
+                                            m_project->byteOrder);
+            if (writeCell(targetData(), *dst, dstBase, r, c, encoded))
+                ++copied;
         }
     }
     m_project->modified = true;
@@ -3134,7 +3116,7 @@ QString AIToolExecutor::toolCopyMapValues(const QJsonObject &input)
     res["success"]     = true;
     res["source"]      = srcName;
     res["destination"] = dstName;
-    res["cellsCopied"] = rows * cols;
+    res["cellsCopied"] = copied;
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
@@ -3242,19 +3224,16 @@ QString AIToolExecutor::toolSmoothMap(const QJsonObject &input)
 
     ensureVersionSnapshot(QString("AI smooth %1 ×%2").arg(mapName).arg(iterations));
 
-    const auto *constData = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t baseOff = mapOffsetInTarget(*m);
 
     // Read current physical values into 2D array
     QVector<QVector<double>> vals(rows, QVector<double>(cols));
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t raw = readRomValue(constData, dataLen, off, m->dataSize, m_project->byteOrder);
-            vals[r][c] = m->scaling.toPhysical(signExtendRaw(raw, m->dataSize, m->dataSigned));
+            const CodecResult cell = decodeCell(*m, romData, baseOff, r, c,
+                                                m_project->byteOrder);
+            vals[r][c] = cell.physicalValue;
         }
     }
 
@@ -3283,19 +3262,13 @@ QString AIToolExecutor::toolSmoothMap(const QJsonObject &input)
     }
 
     // Write back
+    int writtenCells = 0;
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-            uint32_t newRaw;
-            if (m->dataSigned) {
-                double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-                double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-                newRaw = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(vals[r][c])), maxS);
-            } else {
-                newRaw = (uint32_t)qRound(m->scaling.toRaw(vals[r][c]));
-            }
-            writeRomValue(rawData, dataLen, off, m->dataSize, m_project->byteOrder, newRaw);
+            const CodecResult encoded = MapValueCodec::physicalToBytes(
+                vals[r][c], *m, m_project->byteOrder);
+            if (writeCell(targetData(), *m, baseOff, r, c, encoded))
+                ++writtenCells;
         }
     }
     m_project->modified = true;
@@ -3305,7 +3278,7 @@ QString AIToolExecutor::toolSmoothMap(const QJsonObject &input)
     res["success"]      = true;
     res["map"]          = mapName;
     res["iterations"]   = iterations;
-    res["cellsWritten"] = rows * cols;
+    res["cellsWritten"] = writtenCells;
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
@@ -3338,14 +3311,13 @@ QString AIToolExecutor::toolSetAxisValues(const QJsonObject &input)
     QJsonArray valsArr = input["values"].toArray();
     int writeCount = qMin((int)valsArr.size(), count);
 
-    // Read current values for display
-    const auto *constData = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    // Read current values for display (raw axis points, scaled once)
+    const QVector<double> currentRaw = axisRawValues(axis, targetDataConst(),
+                                                     m_project->byteOrder);
     QString curStr, newStr;
     for (int i = 0; i < writeCount; ++i) {
-        uint32_t off = axis.ptsAddress + (uint32_t)(i * axis.ptsDataSize);
-        uint32_t raw = readRomValue(constData, dataLen, off, axis.ptsDataSize, m_project->byteOrder);
-        double curPhys = axis.scaling.toPhysical(signExtendRaw(raw, axis.ptsDataSize, axis.ptsSigned));
+        const double raw = (i < currentRaw.size()) ? currentRaw[i] : 0.0;
+        double curPhys = axis.scaling.toPhysical(raw);
         double newPhys = valsArr[i].toDouble();
         if (i > 0) { curStr += ", "; newStr += ", "; }
         curStr += QString::number(curPhys, 'f', 2);
@@ -3368,19 +3340,18 @@ QString AIToolExecutor::toolSetAxisValues(const QJsonObject &input)
 
     ensureVersionSnapshot(QString("set %1 axis: %2").arg(axisStr.toUpper(), mapName));
 
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
+    const MapInfo axisMap = axisCellMap(axis);
+    int pointsWritten = 0;
     for (int i = 0; i < writeCount; ++i) {
-        double phys = valsArr[i].toDouble();
-        uint32_t raw;
-        if (axis.ptsSigned) {
-            double minS = (axis.ptsDataSize == 1) ? -128.0 : (axis.ptsDataSize == 4) ? -2147483648.0 : -32768.0;
-            double maxS = (axis.ptsDataSize == 1) ? 127.0 : (axis.ptsDataSize == 4) ? 2147483647.0 : 32767.0;
-            raw = (uint32_t)(int32_t)qBound(minS, std::round(axis.scaling.toRaw(phys)), maxS);
-        } else {
-            raw = (uint32_t)qRound(axis.scaling.toRaw(phys));
-        }
-        uint32_t off = axis.ptsAddress + (uint32_t)(i * axis.ptsDataSize);
-        writeRomValue(rawData, dataLen, off, axis.ptsDataSize, m_project->byteOrder, raw);
+        const CodecResult encoded = MapValueCodec::physicalToBytes(
+            valsArr[i].toDouble(), axisMap, m_project->byteOrder);
+        if (!encoded.isUsable()) continue;
+        const int stride = qMax(1, axis.ptsDataSize);
+        const uint32_t off = axis.ptsAddress + uint32_t(i * stride);
+        if (qint64(off) + encoded.rawBytes.size() > targetDataConst().size()) continue;
+        std::memcpy(targetData().data() + off, encoded.rawBytes.constData(),
+                    encoded.rawBytes.size());
+        ++pointsWritten;
     }
     m_project->modified = true;
     emit projectModified();
@@ -3389,7 +3360,7 @@ QString AIToolExecutor::toolSetAxisValues(const QJsonObject &input)
     res["success"]       = true;
     res["map"]           = mapName;
     res["axis"]          = axisStr;
-    res["pointsWritten"] = writeCount;
+    res["pointsWritten"] = pointsWritten;
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
@@ -3473,29 +3444,20 @@ QString AIToolExecutor::toolBatchZeroMaps(const QJsonObject &input)
 
     ensureVersionSnapshot("batch zero: " + pattern);
 
-    auto *rawData = reinterpret_cast<uint8_t *>(targetData().data());
-    int dataLen = targetData().size();
     int totalCells = 0;
 
     for (MapInfo *m : matched) {
         uint32_t baseOff = mapOffsetInTarget(*m);
         int cols = m->dimensions.x;
         int rows = m->dimensions.y;
-        uint32_t rawZero;
-        if (m->dataSigned) {
-            double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-            double maxS = (m->dataSize == 1) ? 127.0 : (m->dataSize == 4) ? 2147483647.0 : 32767.0;
-            rawZero = (uint32_t)(int32_t)qBound(minS, std::round(m->scaling.toRaw(0.0)), maxS);
-        } else {
-            rawZero = (uint32_t)qRound(m->scaling.toRaw(0.0));
-        }
+        const CodecResult encodedZero = MapValueCodec::physicalToBytes(
+            0.0, *m, m_project->byteOrder);
+        if (!encodedZero.isUsable()) continue;
 
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
-                int cellIdx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-                uint32_t off = baseOff + (uint32_t)(cellIdx * m->dataSize);
-                writeRomValue(rawData, dataLen, off, m->dataSize, m_project->byteOrder, rawZero);
-                ++totalCells;
+                if (writeCell(targetData(), *m, baseOff, r, c, encodedZero))
+                    ++totalCells;
             }
         }
     }
@@ -3534,8 +3496,7 @@ QString AIToolExecutor::toolCompareTwoMaps(const QJsonObject &input)
         return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
 
-    const auto *data = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t base1 = mapOffsetInTarget(*m1);
     uint32_t base2 = mapOffsetInTarget(*m2);
     int cols = m1->dimensions.x;
@@ -3544,16 +3505,14 @@ QString AIToolExecutor::toolCompareTwoMaps(const QJsonObject &input)
     QJsonArray diffs;
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int cellIdx = m1->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off1 = base1 + (uint32_t)(cellIdx * m1->dataSize);
-            int cellIdx2 = m2->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off2 = base2 + (uint32_t)(cellIdx2 * m2->dataSize);
+            const CodecResult cell1 = decodeCell(*m1, romData, base1, r, c,
+                                                 m_project->byteOrder);
+            const CodecResult cell2 = decodeCell(*m2, romData, base2, r, c,
+                                                 m_project->byteOrder);
+            if (!cell1.isUsable() || !cell2.isUsable()) continue;
 
-            uint32_t raw1 = readRomValue(data, dataLen, off1, m1->dataSize, m_project->byteOrder);
-            uint32_t raw2 = readRomValue(data, dataLen, off2, m2->dataSize, m_project->byteOrder);
-
-            double phys1 = m1->scaling.toPhysical(signExtendRaw(raw1, m1->dataSize, m1->dataSigned));
-            double phys2 = m2->scaling.toPhysical(signExtendRaw(raw2, m2->dataSize, m2->dataSigned));
+            double phys1 = cell1.physicalValue;
+            double phys2 = cell2.physicalValue;
 
             if (qAbs(phys1 - phys2) > 1e-9) {
                 QJsonObject d;
@@ -3686,7 +3645,6 @@ QString AIToolExecutor::toolBatchModifyMaps(const QJsonObject &input)
     QJsonArray results;
 
     for (const auto &vop : validated) {
-        QByteArray &data = targetData();
         uint32_t offset = mapOffsetInTarget(*vop.map);
         int cellSize = vop.map->dataSize > 0 ? vop.map->dataSize : 2;
         bool ok = true;
@@ -3696,45 +3654,56 @@ QString AIToolExecutor::toolBatchModifyMaps(const QJsonObject &input)
         int totalCells = dx * dy;
         if (totalCells > 1000000) { ok = false; continue; }
 
-        if (vop.action == "zero") {
-            for (int i = 0; i < totalCells * cellSize; ++i)
-                data[offset + i] = 0;
-        } else if (vop.action == "fill") {
-            uint32_t raw = (uint32_t)(int32_t)vop.value;
-            for (int i = 0; i < totalCells; ++i) {
-                if (cellSize == 1) data[offset + i] = (uint8_t)(raw & 0xFF);
-                else if (cellSize == 2) {
-                    data[offset + i*2] = (uint8_t)((raw >> 8) & 0xFF);
-                    data[offset + i*2 + 1] = (uint8_t)(raw & 0xFF);
+        if (vop.action == "restore") {
+            // restore is a byte-for-byte rollback, not a value conversion.
+            const qint64 len = qint64(totalCells) * cellSize;
+            if (qint64(offset) + len > m_project->originalData.size()
+                || qint64(offset) + len > targetDataConst().size()) {
+                ok = false;
+            } else {
+                std::memcpy(targetData().data() + offset,
+                            m_project->originalData.constData() + offset,
+                            size_t(len));
+            }
+        } else {
+            // zero/fill write one physical value to every cell; scale/offset
+            // read the current physical value and convert the result.
+            const bool uniform = (vop.action == "zero" || vop.action == "fill");
+            CodecResult uniformValue;
+            if (uniform) {
+                const double phys = (vop.action == "zero") ? 0.0 : vop.value;
+                uniformValue = MapValueCodec::physicalToBytes(phys, *vop.map,
+                                                             m_project->byteOrder);
+                if (!uniformValue.isUsable()) ok = false;
+            }
+            int writtenCells = 0;
+            if (ok) {
+                const QByteArray &romData = targetDataConst();
+                for (int r = 0; r < dy; ++r) {
+                    for (int c = 0; c < dx; ++c) {
+                        if (uniform) {
+                            if (writeCell(targetData(), *vop.map, offset, r, c,
+                                          uniformValue))
+                                ++writtenCells;
+                            continue;
+                        }
+                        const CodecResult cur = decodeCell(*vop.map, romData,
+                                                           offset, r, c,
+                                                           m_project->byteOrder);
+                        if (!cur.isUsable()) continue;
+                        const double phys = (vop.action == "scale")
+                            ? cur.physicalValue * vop.value
+                            : cur.physicalValue + vop.value;
+                        const CodecResult encoded =
+                            MapValueCodec::physicalToBytes(phys, *vop.map,
+                                                           m_project->byteOrder);
+                        if (writeCell(targetData(), *vop.map, offset, r, c,
+                                      encoded))
+                            ++writtenCells;
+                    }
                 }
             }
-        } else if (vop.action == "scale") {
-            for (int i = 0; i < totalCells; ++i) {
-                uint32_t raw = 0;
-                for (int b = 0; b < cellSize; ++b)
-                    raw = (raw << 8) | (uint8_t)data[offset + i*cellSize + b];
-                raw = (uint32_t)(raw * vop.value);
-                for (int b = cellSize - 1; b >= 0; --b) {
-                    data[offset + i*cellSize + b] = (uint8_t)(raw & 0xFF);
-                    raw >>= 8;
-                }
-            }
-        } else if (vop.action == "offset") {
-            for (int i = 0; i < totalCells; ++i) {
-                uint32_t raw = 0;
-                for (int b = 0; b < cellSize; ++b)
-                    raw = (raw << 8) | (uint8_t)data[offset + i*cellSize + b];
-                raw = (uint32_t)((int32_t)raw + (int32_t)vop.value);
-                for (int b = cellSize - 1; b >= 0; --b) {
-                    data[offset + i*cellSize + b] = (uint8_t)(raw & 0xFF);
-                    raw >>= 8;
-                }
-            }
-        } else if (vop.action == "restore") {
-            if (offset + totalCells * cellSize <= (uint32_t)m_project->originalData.size()) {
-                for (int i = 0; i < totalCells * cellSize; ++i)
-                    data[offset + i] = m_project->originalData[offset + i];
-            } else ok = false;
+            if (ok && writtenCells == 0) ok = false;
         }
 
         if (ok) {
@@ -3771,8 +3740,7 @@ QString AIToolExecutor::toolDescribeMapShape(const QJsonObject &input)
     MapInfo *m = findMap(input["map_name"].toString());
     if (!m) return mapNotFound(input["map_name"].toString());
 
-    const auto *data = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t base = mapOffsetInTarget(*m);
     int cols = m->dimensions.x;
     int rows = m->dimensions.y;
@@ -3788,10 +3756,9 @@ QString AIToolExecutor::toolDescribeMapShape(const QJsonObject &input)
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int idx = m->columnMajor ? (c * rows + r) : (r * cols + c);
-            uint32_t off = base + (uint32_t)(idx * m->dataSize);
-            uint32_t raw = readRomValue(data, dataLen, off, m->dataSize, m_project->byteOrder);
-            double phys = m->scaling.toPhysical(signExtendRaw(raw, m->dataSize, m->dataSigned));
+            const CodecResult cell = decodeCell(*m, romData, base, r, c,
+                                                m_project->byteOrder);
+            double phys = cell.physicalValue;
             vals[r][c] = phys;
             vMin = qMin(vMin, phys);
             vMax = qMax(vMax, phys);
@@ -4164,8 +4131,7 @@ QString AIToolExecutor::toolDetectAnomalies(const QJsonObject &input)
         }
     }
 
-    const auto *data = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
 
     QJsonArray anomalies;
 
@@ -4179,9 +4145,9 @@ QString AIToolExecutor::toolDetectAnomalies(const QJsonObject &input)
         QVector<double> vals(total);
 
         for (int i = 0; i < total; ++i) {
-            uint32_t off = base + (uint32_t)(i * m->dataSize);
-            uint32_t raw = readRomValue(data, dataLen, off, m->dataSize, m_project->byteOrder);
-            double phys = m->scaling.toPhysical(signExtendRaw(raw, m->dataSize, m->dataSigned));
+            const CodecResult cell = decodeCell(*m, romData, base, i / cols,
+                                                i % cols, m_project->byteOrder);
+            double phys = cell.physicalValue;
             vals[i] = phys;
             vMin = qMin(vMin, phys);
             vMax = qMax(vMax, phys);
@@ -4212,12 +4178,11 @@ QString AIToolExecutor::toolDetectAnomalies(const QJsonObject &input)
 
         // Anomaly 3: Values at raw integer limit (likely corrupted or uninitialized)
         uint32_t rawMax = (m->dataSize == 1) ? 0xFF : (m->dataSize == 4) ? 0xFFFFFFFF : 0xFFFF;
-        double physMax = m->scaling.toPhysical(signExtendRaw(rawMax, m->dataSize, m->dataSigned));
-        double physMin2 = m->dataSigned ? m->scaling.toPhysical(signExtendRaw(rawMax / 2 + 1, m->dataSize, true)) : 0;
         int limitCells = 0;
         for (int i = 0; i < total; ++i) {
-            uint32_t off = base + (uint32_t)(i * m->dataSize);
-            uint32_t raw = readRomValue(data, dataLen, off, m->dataSize, m_project->byteOrder);
+            const CodecResult cell = decodeCell(*m, romData, base, i / cols,
+                                                i % cols, m_project->byteOrder);
+            const quint64 raw = cell.rawBits;
             if (raw == rawMax || (m->dataSigned && raw == (rawMax / 2 + 1)))
                 ++limitCells;
         }
@@ -4245,9 +4210,9 @@ QString AIToolExecutor::toolSummarizeAllDifferences()
         return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
 
-    const auto *orig = reinterpret_cast<const uint8_t *>(m_project->originalData.constData());
-    const auto *curr = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int sz = qMin(m_project->originalData.size(), targetDataConst().size());
+    const QByteArray &origData = m_project->originalData;
+    const QByteArray &currData = targetDataConst();
+    int sz = qMin(origData.size(), currData.size());
 
     QJsonArray mapDiffs;
     int totalMapsChanged = 0;
@@ -4264,12 +4229,15 @@ QString AIToolExecutor::toolSummarizeAllDifferences()
         int changedCells = 0;
 
         for (int i = 0; i < total; ++i) {
-            uint32_t rawOrig = readRomValue(orig, sz, off + (uint32_t)(i * m.dataSize), m.dataSize, m_project->byteOrder);
-            uint32_t rawCurr = readRomValue(curr, sz, off + (uint32_t)(i * m.dataSize), m.dataSize, m_project->byteOrder);
-            if (rawOrig == rawCurr) continue;
+            const CodecResult orig = decodeCell(m, origData, off, i / cols, i % cols,
+                                                m_project->byteOrder);
+            const CodecResult curr = decodeCell(m, currData, off, i / cols, i % cols,
+                                                m_project->byteOrder);
+            if (!orig.isUsable() || !curr.isUsable()) continue;
+            if (orig.rawBits == curr.rawBits) continue;
             ++changedCells;
-            double dOrig = m.scaling.toPhysical(signExtendRaw(rawOrig, m.dataSize, m.dataSigned));
-            double dCurr = m.scaling.toPhysical(signExtendRaw(rawCurr, m.dataSize, m.dataSigned));
+            double dOrig = orig.physicalValue;
+            double dCurr = curr.physicalValue;
             double delta = dCurr - dOrig;
             minDelta = qMin(minDelta, delta);
             maxDelta = qMax(maxDelta, delta);
@@ -4593,8 +4561,7 @@ QString AIToolExecutor::toolEvaluateMapExpression(const QJsonObject &input)
         return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
 
-    const auto *rawData = reinterpret_cast<const uint8_t *>(targetDataConst().constData());
-    int dataLen = targetDataConst().size();
+    const QByteArray &romData = targetDataConst();
     uint32_t base = mapOffsetInTarget(*m);
     int cols = m->dimensions.x, rows = m->dimensions.y;
     if (cols <= 0 || rows <= 0) {
@@ -4609,10 +4576,9 @@ QString AIToolExecutor::toolEvaluateMapExpression(const QJsonObject &input)
 
     for (int ri = 0; ri < rows; ++ri) {
         for (int ci = 0; ci < cols; ++ci) {
-            int idx = m->columnMajor ? (ci * rows + ri) : (ri * cols + ci);
-            uint32_t off = base + (uint32_t)(idx * m->dataSize);
-            uint32_t raw = readRomValue(rawData, dataLen, off, m->dataSize, m_project->byteOrder);
-            double phys = m->scaling.toPhysical(signExtendRaw(raw, m->dataSize, m->dataSigned));
+            const CodecResult cell = decodeCell(*m, romData, base, ri, ci,
+                                                m_project->byteOrder);
+            double phys = cell.physicalValue;
 
             bool exprOk = true;
             double newPhys = evalExpr(toks, phys, (double)ri, (double)ci, exprOk);
@@ -4657,20 +4623,10 @@ QString AIToolExecutor::toolEvaluateMapExpression(const QJsonObject &input)
     ensureVersionSnapshot("expression: " + expr + " on " + name);
 
     // Apply
-    auto *writableData = reinterpret_cast<uint8_t *>(targetData().data());
     for (const auto &nv : newVals) {
-        int idx = m->columnMajor ? (nv.c * rows + nv.r) : (nv.r * cols + nv.c);
-        uint32_t off = base + (uint32_t)(idx * m->dataSize);
-        double rawD = m->scaling.toRaw(nv.newPhys);
-        if (m->dataSigned) {
-            double minS = (m->dataSize == 1) ? -128.0 : (m->dataSize == 4) ? -2147483648.0 : -32768.0;
-            double maxS = (m->dataSize == 1) ?  127.0 : (m->dataSize == 4) ?  2147483647.0 :  32767.0;
-            rawD = qBound(minS, rawD, maxS);
-        } else {
-            double maxU = (m->dataSize == 1) ? 255.0 : (m->dataSize == 4) ? 4294967295.0 : 65535.0;
-            rawD = qBound(0.0, rawD, maxU);
-        }
-        writeRomValue(writableData, dataLen, off, m->dataSize, m_project->byteOrder, (uint32_t)(int32_t)std::round(rawD));
+        const CodecResult encoded = MapValueCodec::physicalToBytes(
+            nv.newPhys, *m, m_project->byteOrder);
+        writeCell(targetData(), *m, base, nv.r, nv.c, encoded);
     }
     m_project->modified = true;
     emit projectModified();

@@ -17,7 +17,10 @@
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 // Extract pre-computed physical axis values from an AxisInfo.
-// Falls back to ROM data in `rom` if the axis values are stored there.
+// Fixed axes carry their points in the project; ROM-backed axes decode through
+// the shared codec (DataSrc-aware, per-axis byte order) and are scaled here so
+// exported packs match the editor.  Linked-map evaluation is not applied (no
+// project map list).
 static QVector<double> extractAxisValues(const AxisInfo &ax,
                                           const QByteArray &rom,
                                           ByteOrder bo)
@@ -25,18 +28,13 @@ static QVector<double> extractAxisValues(const AxisInfo &ax,
     if (!ax.fixedValues.isEmpty())
         return ax.fixedValues;
 
-    QVector<double> vals;
     if (!ax.hasPtsAddress || ax.ptsCount <= 0)
-        return vals;
+        return {};
 
-    const auto *raw = reinterpret_cast<const uint8_t *>(rom.constData());
-    const int   dlen = rom.size();
-    for (int i = 0; i < ax.ptsCount; ++i) {
-        uint32_t off = ax.ptsAddress + uint32_t(i) * ax.ptsDataSize;
-        double   sv  = readRomValueAsDouble(raw, dlen, off, ax.ptsDataSize, bo, ax.ptsSigned);
-        double   phys = (ax.hasScaling && ax.scaling.type != CompuMethod::Type::Identical)
-                        ? ax.scaling.toPhysical(sv) : sv;
-        vals.append(phys);
+    QVector<double> vals = axisRawValues(ax, rom, bo);
+    if (ax.hasScaling && ax.scaling.type != CompuMethod::Type::Identical) {
+        for (double &v : vals)
+            v = ax.scaling.toPhysical(v);
     }
     return vals;
 }

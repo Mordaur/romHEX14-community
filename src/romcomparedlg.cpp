@@ -7,6 +7,7 @@
 #include "romcomparedlg.h"
 #include "patcheditordlg.h"
 #include "mappackdlg.h"
+#include "mapvaluecodec.h"
 #include "rompatch.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
@@ -354,36 +355,33 @@ void RomCompareDlg::showMapCells(const MapDiff &md)
         return colMaj ? c * rows + r : r * cols + c;
     };
 
-    // Axis header labels — read from refRom using absolute ptsAddress
+    // Axis header labels — raw point values come from the shared codec
+    // (DataSrc-aware, per-axis byte order); scaling stays display-side.
     const QByteArray &refRom = m_project->currentData;
     auto readAxisLabels = [&](const AxisInfo &ax, int count) -> QStringList {
         // Unit suffix appended to every label, e.g. "512 rpm", "25 %"
         const QString suffix = (ax.hasScaling && !ax.scaling.unit.isEmpty())
                                ? (" " + ax.scaling.unit) : QString();
         QStringList out;
+        QVector<double> rawValues;
         if (!ax.fixedValues.isEmpty()) {
-            for (int i = 0; i < count && i < ax.fixedValues.size(); ++i) {
-                double v = ax.fixedValues[i];
-                out << (ax.hasScaling ? ax.scaling.formatValue(v) : QString::number(v))
-                       + suffix;
+            // Fixed axes carry their points in the project, not in the ROM.
+            rawValues = ax.fixedValues;
+        } else {
+            rawValues = axisRawValues(ax, refRom, bo);
+            if (rawValues.isEmpty() && ax.hasPtsAddress && ax.ptsDataSize > 0) {
+                // ptsCount == 0 for COM_AXIS — sample as many points as the grid.
+                AxisInfo sampled = ax;
+                sampled.ptsCount = count;
+                rawValues = axisRawValues(sampled, refRom, bo);
             }
-        } else if (ax.hasPtsAddress && ax.ptsDataSize > 0) {
-            // ptsCount == 0 for COM_AXIS — use display 'count' as fallback
-            int readCount = ax.ptsCount > 0 ? ax.ptsCount : count;
-            int len = readCount * ax.ptsDataSize;
-            if ((int)(ax.ptsAddress + len) <= refRom.size()) {
-                const uint8_t *dp = (const uint8_t *)refRom.constData() + ax.ptsAddress;
-                for (int i = 0; i < readCount && out.size() < count; ++i) {
-                    uint32_t raw = readRomValue(dp, len,
-                                               (uint32_t)(i * ax.ptsDataSize),
-                                               ax.ptsDataSize, bo);
-                    double phys = ax.hasScaling ? ax.scaling.toPhysical(signExtendRaw(raw, ax.ptsDataSize, ax.ptsSigned))
-                                               : signExtendRaw(raw, ax.ptsDataSize, ax.ptsSigned);
-                    out << (ax.hasScaling ? ax.scaling.formatValue(phys)
-                                         : QString::number(raw))
-                           + suffix;
-                }
-            }
+        }
+        for (int i = 0; i < count && i < rawValues.size(); ++i) {
+            const double raw  = rawValues[i];
+            const double phys = ax.hasScaling ? ax.scaling.toPhysical(raw) : raw;
+            out << (ax.hasScaling ? ax.scaling.formatValue(phys)
+                                 : QString::number(raw))
+                   + suffix;
         }
         while (out.size() < count) out << QString::number(out.size());
         return out;
@@ -423,16 +421,22 @@ void RomCompareDlg::showMapCells(const MapDiff &md)
         int dataOff = (int)md.map.mapDataOffset;
         int dataLen = cells * dSize;
         if ((int)(romOff + dataOff + dataLen) > romData.size()) return;
-        const uint8_t *dp = (const uint8_t *)romData.constData() + romOff + dataOff;
+
+        // Decode through the shared codec so strides, per-map byte order,
+        // signed/IEEE storage and scaling match the editor.
+        // Linked-map adjustments are not evaluated here (no project map list).
+        MapInfo cellMap = md.map;
+        cellMap.address       = romOff;
+        cellMap.mapDataOffset = 0;
 
         for (int r = 0; r < rows; ++r) {
             for (int c = 0; c < cols; ++c) {
-                int      mi  = memIdx(r, c);
-                uint32_t raw = readRomValue(dp, dataLen, (uint32_t)(mi * dSize), dSize, bo);
-                double   phy = md.map.hasScaling ? md.map.scaling.toPhysical(signExtendRaw(raw, dSize, md.map.dataSigned))
-                                                 : signExtendRaw(raw, dSize, md.map.dataSigned);
-                QString  txt = md.map.hasScaling ? md.map.scaling.formatValue(phy)
-                                                 : QString::number(raw);
+                const CodecResult value = MapValueCodec::decode(
+                    romData, cellMap.cellOffset(r, c), cellMap, bo);
+                if (!value.isUsable()) continue;
+                const QString txt = md.map.hasScaling
+                    ? md.map.scaling.formatValue(value.physicalValue)
+                    : QString::number(value.rawValue);
                 auto *item = new QTableWidgetItem(txt);
                 item->setTextAlignment(Qt::AlignCenter);
                 t->setItem(r, c, item);
@@ -454,18 +458,26 @@ void RomCompareDlg::showMapCells(const MapDiff &md)
                       bgB + (int)((b0 - bgB) * t));
     };
 
-    int dataOff = (int)md.map.mapDataOffset;
-    int dataLen = cells * dSize;
-    const uint8_t *rp = (const uint8_t *)refRom.constData()   + md.refOffset + dataOff;
-    const uint8_t *cp = (const uint8_t *)m_cmpRom.constData() + md.cmpOffset + dataOff;
+    // Compare through the same decode path used for display; rawBits keeps
+    // the old raw-equality test for integer cells and covers floats/64-bit.
+    // Linked-map adjustments are not evaluated here (no project map list).
+    MapInfo refCellMap = md.map;
+    refCellMap.address       = md.refOffset;
+    refCellMap.mapDataOffset = 0;
+    MapInfo cmpCellMap = md.map;
+    cmpCellMap.address       = md.cmpOffset;
+    cmpCellMap.mapDataOffset = 0;
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            int      mi = memIdx(r, c);
-            uint32_t rv = readRomValue(rp, dataLen, (uint32_t)(mi * dSize), dSize, bo);
-            uint32_t cv = readRomValue(cp, dataLen, (uint32_t)(mi * dSize), dSize, bo);
-            if (rv == cv) continue;
+            const CodecResult refValue = MapValueCodec::decode(
+                refRom, refCellMap.cellOffset(r, c), refCellMap, bo);
+            const CodecResult cmpValue = MapValueCodec::decode(
+                m_cmpRom, cmpCellMap.cellOffset(r, c), cmpCellMap, bo);
+            if (!refValue.isUsable() || !cmpValue.isUsable()) continue;
+            if (refValue.rawBits == cmpValue.rawBits) continue;
 
+            const int mi = memIdx(r, c);
             double delta = md.cellDeltas.value(mi, 0.0);
             double norm  = (md.maxAbsDelta > 0)
                            ? std::fabs(delta) / md.maxAbsDelta : 0.0;
@@ -484,9 +496,7 @@ void RomCompareDlg::showMapCells(const MapDiff &md)
                 item->setForeground(QColor(220, 230, 240));
 
                 // Delta: compact percentage under the value in the cell text
-                double refPhys = md.map.hasScaling
-                                 ? md.map.scaling.toPhysical(signExtendRaw(rv, dSize, md.map.dataSigned))
-                                 : signExtendRaw(rv, dSize, md.map.dataSigned);
+                const double refPhys = refValue.physicalValue;
                 QString deltaStr;
                 if (std::fabs(refPhys) > 1e-9) {
                     double pct = (delta / std::fabs(refPhys)) * 100.0;

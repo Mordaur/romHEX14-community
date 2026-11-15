@@ -5,6 +5,7 @@
  */
 
 #include "TuneReport.h"
+#include "mapvaluecodec.h"
 
 #include <QLocale>
 #include <cmath>
@@ -13,41 +14,6 @@
 namespace tunereport {
 
 namespace {
-
-double applyScale(const MapInfo &m, double raw)
-{
-    if (!m.hasScaling) return raw;
-    const CompuMethod &cm = m.scaling;
-    switch (cm.type) {
-    case CompuMethod::Type::Linear:
-        return cm.linA * raw + cm.linB;
-    case CompuMethod::Type::RationalFunction: {
-        // Stored coeffs describe phys->raw; invert the common linear case
-        // (a==d==0) so the report shows physical units.
-        const double a = cm.rfA, b = cm.rfB, c = cm.rfC,
-                     d = cm.rfD, e = cm.rfE, f = cm.rfF;
-        if (a == 0 && d == 0 && b != 0)
-            return (raw * f - c) / (b - raw * e);
-        return raw;
-    }
-    default:
-        return raw;
-    }
-}
-
-long readCell(const QByteArray &rom, int pos, int sz, bool bigEndian, bool sgn)
-{
-    if (pos < 0 || pos + sz > rom.size() || sz <= 0) return 0;
-    const auto *p = reinterpret_cast<const unsigned char *>(rom.constData()) + pos;
-    unsigned long v = 0;
-    if (bigEndian) for (int i = 0; i < sz; i++)      v = (v << 8) | p[i];
-    else           for (int i = sz - 1; i >= 0; i--) v = (v << 8) | p[i];
-    if (sgn) {
-        const unsigned long signBit = 1UL << (sz * 8 - 1);
-        if (v & signBit) return static_cast<long>(v) - static_cast<long>(signBit << 1);
-    }
-    return static_cast<long>(v);
-}
 
 QString fmt(double v)
 {
@@ -73,12 +39,14 @@ QVector<MapChange> analyze(const QVector<MapInfo> &maps,
     QVector<MapChange> out;
     out.reserve(maps.size());
 
+    // No Project handle is available here, so decode with the model default
+    // byte order. OLS maps still use their explicit cellDataType endianness.
+    const ByteOrder bo = ByteOrder::BigEndian;
+
     for (const auto &m : maps) {
-        const int ds = m.dataSize > 0 ? m.dataSize : 1;
         const int cols = qMax(1, m.dimensions.x);
         const int rows = qMax(1, m.dimensions.y);
         const int cells = cols * rows;
-        const int base = static_cast<int>(m.address) + static_cast<int>(m.mapDataOffset);
 
         MapChange c;
         c.name       = m.name;
@@ -97,17 +65,28 @@ QVector<MapChange> analyze(const QVector<MapInfo> &maps,
         double sSum = 0, tSum = 0;
         int counted = 0, changed = 0;
 
-        for (int i = 0; i < cells; i++) {
-            const int pos = base + i * ds;
-            if (pos + ds > stock.size() || pos + ds > tuned.size()) break;
-            const long rs = readCell(stock, pos, ds, m.cellBigEndian, m.dataSigned);
-            const long rt = readCell(tuned, pos, ds, m.cellBigEndian, m.dataSigned);
-            const double ps = applyScale(m, static_cast<double>(rs));
-            const double pt = applyScale(m, static_cast<double>(rt));
-            sMin = qMin(sMin, ps); sMax = qMax(sMax, ps); sSum += ps;
-            tMin = qMin(tMin, pt); tMax = qMax(tMax, pt); tSum += pt;
-            if (rs != rt) changed++;
-            counted++;
+        // Map-link selectors are not applied: this report has no project
+        // map list to resolve linked operands against.
+        bool outOfRange = false;
+        for (int r = 0; r < rows && !outOfRange; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                const uint32_t off = m.cellOffset(r, c);
+                const CodecResult stockCell = MapValueCodec::decode(stock, off, m, bo);
+                const CodecResult tunedCell = MapValueCodec::decode(tuned, off, m, bo);
+                if (stockCell.status == CodecStatus::InvalidRange
+                    || tunedCell.status == CodecStatus::InvalidRange) {
+                    outOfRange = true;
+                    break;
+                }
+                // Non-finite float cells would poison the range statistics.
+                if (!stockCell.isUsable() || !tunedCell.isUsable()) continue;
+                const double ps = stockCell.physicalValue;
+                const double pt = tunedCell.physicalValue;
+                sMin = qMin(sMin, ps); sMax = qMax(sMax, ps); sSum += ps;
+                tMin = qMin(tMin, pt); tMax = qMax(tMax, pt); tSum += pt;
+                if (stockCell.rawBits != tunedCell.rawBits) changed++;
+                counted++;
+            }
         }
 
         if (counted == 0) continue;

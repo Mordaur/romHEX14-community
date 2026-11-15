@@ -5,6 +5,7 @@
  */
 
 #include "aifunctionsdlg.h"
+#include "mapvaluecodec.h"
 #include "project.h"
 #include "romdata.h"
 #include "uiwidgets.h"
@@ -26,6 +27,7 @@
 #include <QProgressDialog>
 #include <QCoreApplication>
 #include <QApplication>
+#include <cstring>
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Style constants (dark theme matching the rest of the app)
@@ -531,10 +533,9 @@ AIFunctionConfirmDlg::AIFunctionConfirmDlg(const AIFunction &func,
 double AIFunctionConfirmDlg::firstCellValue(const MapInfo &mi) const
 {
     if (!m_project || m_project->currentData.isEmpty()) return 0;
-    const uint8_t *rom = reinterpret_cast<const uint8_t*>(m_project->currentData.constData());
-    int romLen = m_project->currentData.size();
-    uint32_t offset = mi.address + mi.mapDataOffset;
-    return readRomValueAsDouble(rom, romLen, offset, mi.dataSize, m_project->byteOrder, mi.dataSigned);
+    const CodecResult value = MapValueCodec::decode(
+        m_project->currentData, mi.cellOffset(0, 0), mi, m_project->byteOrder);
+    return value.physicalValue;
 }
 
 void AIFunctionConfirmDlg::populateTree(const QVector<MapInfo> &matched)
@@ -550,10 +551,10 @@ void AIFunctionConfirmDlg::populateTree(const QVector<MapInfo> &matched)
         // Column 1: map name
         item->setText(1, mi.name);
 
-        // Column 2: current value (first cell, raw number)
+        // Column 2: current value (first cell, physical)
         double val = firstCellValue(mi);
         if (mi.hasScaling)
-            item->setText(2, mi.scaling.formatValue(mi.scaling.toPhysical(val)));
+            item->setText(2, mi.scaling.formatValue(val));
         else
             item->setText(2, QString::number(val, 'f', (val == (int)val) ? 0 : 2));
 
@@ -584,9 +585,7 @@ int AIFunctionConfirmDlg::applyChanges(QProgressDialog *progress)
 {
     if (!m_project || m_project->currentData.isEmpty()) return 0;
 
-    uint8_t *rom = reinterpret_cast<uint8_t*>(m_project->currentData.data());
-    int romLen = m_project->currentData.size();
-    ByteOrder bo = m_project->byteOrder;
+    QByteArray &romData = m_project->currentData;
     int written = 0;
 
     // Collect the checked items once (so progress total matches).
@@ -612,9 +611,6 @@ int AIFunctionConfirmDlg::applyChanges(QProgressDialog *progress)
         if (mapIdx < 0 || mapIdx >= m_maps.size()) continue;
         const MapInfo &mi = m_maps[mapIdx];
 
-        uint32_t baseOff = mi.address + mi.mapDataOffset;
-        int totalCells = mi.dimensions.x * mi.dimensions.y;
-
         // Read new value from the line-edit widget (all types are now editable)
         auto *edit = qobject_cast<QLineEdit*>(m_tree->itemWidget(item, 3));
         double newPhys = 0;
@@ -624,19 +620,26 @@ int AIFunctionConfirmDlg::applyChanges(QProgressDialog *progress)
             if (!ok) newPhys = 0;
         }
 
-        // Convert physical to raw
-        uint32_t rawVal;
-        if (mi.hasScaling)
-            rawVal = static_cast<uint32_t>(mi.scaling.toRaw(newPhys));
-        else
-            rawVal = static_cast<uint32_t>(newPhys);
+        // Convert physical to storage bytes once per map; skip non-usable
+        // values (NaN/infinity, non-invertible scaling).
+        const CodecResult encoded = MapValueCodec::physicalToBytes(
+            newPhys, mi, m_project->byteOrder);
+        if (!encoded.isUsable()) continue;
 
-        // Write to every cell
-        for (int c = 0; c < totalCells; ++c) {
-            uint32_t off = baseOff + c * mi.dataSize;
-            writeRomValue(rom, romLen, off, mi.dataSize, bo, rawVal);
+        // Write to every cell of the grid.
+        const int cols = qMax(1, mi.dimensions.x);
+        const int rows = qMax(1, mi.dimensions.y);
+        int writtenCells = 0;
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                const uint32_t off = mi.cellOffset(r, c);
+                if (qint64(off) + encoded.rawBytes.size() > romData.size()) continue;
+                std::memcpy(romData.data() + off, encoded.rawBytes.constData(),
+                            encoded.rawBytes.size());
+                ++writtenCells;
+            }
         }
-        ++written;
+        if (writtenCells > 0) ++written;
 
         if (progress) {
             progress->setValue(step + 1);
