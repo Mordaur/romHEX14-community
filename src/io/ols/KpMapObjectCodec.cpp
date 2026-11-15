@@ -598,7 +598,8 @@ QVector<MapInfo> parseMapObjects(
             cursor += bytes;
             return true;
         };
-        auto readWordVector = [&](const QString &what, uint32_t *countOut) -> bool {
+        auto readWordVector = [&](const QString &what, uint32_t *countOut,
+                                  QVector<int32_t> *valuesOut = nullptr) -> bool {
             if (cursor + 4 > sz) {
                 fail(index, QStringLiteral("truncated %1 count").arg(what));
                 return false;
@@ -609,11 +610,17 @@ QVector<MapInfo> parseMapObjects(
                 fail(index, QStringLiteral("invalid %1 count").arg(what));
                 return false;
             }
+            if (valuesOut) {
+                valuesOut->reserve(int(count));
+                for (uint32_t i = 0; i < count; ++i)
+                    valuesOut->append(peekI32(payload, cursor + qsizetype(i) * 4));
+            }
             cursor += qsizetype(count) * 4;
             if (countOut) *countOut = count;
             return true;
         };
-        auto readObjectStringVector = [&](uint32_t *countOut) -> bool {
+        auto readObjectStringVector = [&](uint32_t *countOut,
+                                           QStringList *valuesOut = nullptr) -> bool {
             if (cursor + 4 > sz) {
                 fail(index, QStringLiteral("truncated object-string vector count"));
                 return false;
@@ -631,6 +638,7 @@ QVector<MapInfo> parseMapObjects(
                     return false;
                 }
                 cursor = value.end;
+                if (valuesOut) valuesOut->append(value.text);
             }
             if (countOut) *countOut = count;
             return true;
@@ -813,6 +821,8 @@ QVector<MapInfo> parseMapObjects(
         // bOriginal is the first byte of the gate-58 blob (map +0x109, doc 12).
         const bool bOriginal = schemaVersion >= 58 && cursor < sz
             && payload.at(int(cursor)) != 0;
+        // Post-axis gates are ordered 58(1), 68(1), 90(4), 9(8), 49(22)...
+        const qsizetype postAxisStart = cursor;
         // +0x17C (gate 9) = bits per packed group for DataOrg 8/9 bit maps;
         // observed value 1.  It follows the gate-58/68/90 fields.
         qsizetype bitsPerRowAt = cursor;
@@ -821,6 +831,9 @@ QVector<MapInfo> parseMapObjects(
         if (schemaVersion >= 90) bitsPerRowAt += 4;
         const int bitsPerRow = (schemaVersion >= 9 && bitsPerRowAt + 4 <= sz)
             ? qMax(1, peekI32(payload, bitsPerRowAt)) : 1;
+        // Gate 49 block: +0x4C ViewMode is the first Int32 (after 58/68/90/9).
+        const int viewModeWire = (schemaVersion >= 49 && postAxisStart + 18 <= sz)
+            ? qMax(0, peekI32(payload, postAxisStart + 14)) : 0;
         const qsizetype postAxisBytes =
               (schemaVersion >= 58 ? 1 : 0)
             + (schemaVersion >= 68 ? 1 : 0)
@@ -857,9 +870,12 @@ QVector<MapInfo> parseMapObjects(
             return maps;
         uint32_t wordVectorCount = 0;
         uint32_t stringVectorCount = 0;
+        QVector<int32_t> wordValues;
+        QStringList stringValues;
         if ((schemaVersion >= 476
-                && (!readWordVector(QStringLiteral("post-axis word vector"), &wordVectorCount)
-                    || !readObjectStringVector(&stringVectorCount)))
+                && (!readWordVector(QStringLiteral("post-axis word vector"),
+                                    &wordVectorCount, &wordValues)
+                    || !readObjectStringVector(&stringVectorCount, &stringValues)))
             || (schemaVersion >= 834
                 && !skip(4, QStringLiteral("post-axis v834 integer")))
             || (schemaVersion >= 503
@@ -903,6 +919,10 @@ QVector<MapInfo> parseMapObjects(
         map.skipBytes = qMax(0, skipBytes);
         map.lineSkipBytes = qMax(0, lineSkipBytes);
         map.bitsPerRow = qMax(1, bitsPerRow);
+        map.viewMode = viewModeWire;
+        map.rightWindow = int(constant2);
+        for (int i = 0; i < qMin(wordValues.size(), stringValues.size()); ++i)
+            map.valueNames.append({qint64(wordValues[i]), stringValues[i]});
         map.description = !ignoredFirst.text.isEmpty() ? ignoredFirst.text
                           : ((propertyName.text != displayName.text) ? propertyName.text : QString());
         map.type = typeFromKpKind(kind, dx, dy);
@@ -1246,6 +1266,7 @@ QVector<MapInfo> parseMapObjects292(
         }
         const bool bOriginal = payload.at(int(cursor)) != 0; // +0x109 (doc 12)
         const int bitsPerRow292 = qMax(1, peekI32(payload, cursor + 6)); // +0x17C
+        const int viewMode292 = qMax(0, peekI32(payload, cursor + 14)); // gate 49 +0x4C
         cursor += 14 + 22 + 44; // gates 9..55; gate 315 is absent
         const qsizetype recordEnd = cursor;
 
@@ -1266,6 +1287,7 @@ QVector<MapInfo> parseMapObjects292(
         map.mapLink = mapLink292;            // WinOLS +0x90 linked-map selector
         map.ignoreScaling = bOriginal;       // WinOLS +0x109 identity scaling
         map.bitsPerRow = bitsPerRow292;      // WinOLS +0x17C
+        map.viewMode = viewMode292;          // WinOLS +0x4C
         map.description = !ignored.text.isEmpty() ? ignored.text
                           : ((propertyName.text != displayName.text) ? propertyName.text : QString());
         map.type = typeFromKpKind(kind, dx, dy);

@@ -260,6 +260,23 @@ static void testStrideAddressing()
               .physicalValue == 33.0, "decode honours the row stride");
 }
 
+static void testValueNames()
+{
+    qDebug() << "\n=== WinOLS value-name tables ===";
+    MapInfo m = makeMap(1, 1, 1);
+    m.valueNames = {{1, QStringLiteral("On")},
+                    {2, QStringLiteral("Off ##00FF00")}};
+    QByteArray data("\x01", 1);
+    const CodecResult r1 = MapValueCodec::decode(data, 0, m, ByteOrder::BigEndian);
+    CHECK(MapValueCodec::formatPhysical(r1, m) == "On", "key 1 -> On");
+    data[0] = '\x02';
+    const CodecResult r2 = MapValueCodec::decode(data, 0, m, ByteOrder::BigEndian);
+    CHECK(MapValueCodec::formatPhysical(r2, m) == "Off", "color suffix stripped");
+    data[0] = '\x03';
+    const CodecResult r3 = MapValueCodec::decode(data, 0, m, ByteOrder::BigEndian);
+    CHECK(MapValueCodec::formatPhysical(r3, m) == "3", "unmatched key falls back");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -272,6 +289,7 @@ int main(int argc, char **argv)
     testMapLinks();
     testWriteRounding();
     testStrideAddressing();
+    testValueNames();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }

@@ -165,6 +165,10 @@ struct MapInfo {
     bool viewPercent        = false;   // bProzent
     bool viewOriginalValues = false;   // bOriginalWerte
     int  displayRadix       = 10;      // Radix: 10, 16 or 2
+    int  viewMode           = 0;       // WinOLS +0x4C (0..3 display mode)
+    int  rightWindow        = 0;       // WinOLS +0x94 (0..3 right pane)
+    // WinOLS enum/label lookup table (+0x1B8 keys, +0x1E0 strings).
+    QVector<QPair<qint64, QString>> valueNames;
     CompuMethod scaling;
     bool hasScaling = false;
     bool ignoreScaling = false;  // WinOLS bOriginal (+0x109): show raw unscaled values

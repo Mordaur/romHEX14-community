@@ -471,6 +471,19 @@ QString MapValueCodec::formatPhysical(const CodecResult &value, const MapInfo &m
     // heuristic (a 1x1 map's factor is a bit selector, not a scale).
     if (map.cellDataType == 8 || map.cellDataType == 9)
         return QString::number(qint64(std::llround(phys)));
+    // WinOLS enum/label lookup table (+0x1B8 keys / +0x1E0 strings).  Match the
+    // truncated physical value and strip "##RRGGBB" colour suffixes (colour
+    // rendering is not implemented here).
+    if (!map.valueNames.isEmpty()) {
+        const qint64 key = qint64(phys);
+        for (const auto &vn : map.valueNames) {
+            if (vn.first != key) continue;
+            QString text = vn.second;
+            const int hash = text.indexOf(QStringLiteral("##"));
+            if (hash >= 0) text = text.left(hash).trimmed();
+            if (!text.isEmpty()) return text;
+        }
+    }
     // WinOLS Radix (+0xa4): 16/2 render the (truncated) integer in hex/binary,
     // signed when the map is signed; 10 keeps decimal (+ precision).
     if (map.displayRadix == 16 || map.displayRadix == 2) {

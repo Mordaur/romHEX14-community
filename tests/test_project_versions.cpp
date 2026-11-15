@@ -229,6 +229,42 @@ static void testChangedMaps()
           "edited version reports the changed map");
 }
 
+static void testMapMetadata()
+{
+    qDebug() << "\n=== map metadata persistence ===";
+    Project p;
+    p.currentData = rom('A');
+    p.originalData = rom('A');
+    p.finalizeVersionModel();
+    MapInfo m;
+    m.name = "Switch";
+    m.type = "VALUE";
+    m.address = 0;
+    m.dimensions = {1, 1};
+    m.dataSize = 1;
+    m.cellDataType = 1;
+    m.viewMode = 2;
+    m.rightWindow = 1;
+    m.valueNames = {{1, QStringLiteral("On")}, {2, QStringLiteral("Off")}};
+    p.maps.append(m);
+
+    QBuffer buf;
+    buf.open(QIODevice::ReadWrite);
+    QString err;
+    CHECK(p.saveToStream(&buf, &err), "save map metadata");
+    buf.seek(0);
+    Project *loaded = Project::loadFromStream(&buf);
+    CHECK(loaded && loaded->maps.size() == 1, "map metadata loads");
+    if (loaded && loaded->maps.size() == 1) {
+        const MapInfo &lm = loaded->maps[0];
+        CHECK(lm.viewMode == 2 && lm.rightWindow == 1,
+              "viewMode/rightWindow persisted");
+        CHECK(lm.valueNames.size() == 2 && lm.valueNames[0].second == "On",
+              "value-name table persisted");
+    }
+    delete loaded;
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -239,6 +275,7 @@ int main(int argc, char **argv)
     testSaveLoadRoundTrip();
     testVersionMetadata();
     testChangedMaps();
+    testMapMetadata();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }

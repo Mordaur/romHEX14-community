@@ -495,7 +495,7 @@ static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
 
 static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
 {
-    w.startMap(32);
+    w.startMap(35);
     w.append(QLatin1String("name"));        w.append(m.name);
     w.append(QLatin1String("id"));          w.append(m.id);
     w.append(QLatin1String("desc"));        w.append(m.description);
@@ -528,6 +528,17 @@ static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
     w.append(QLatin1String("lineSkip"));    w.append(m.lineSkipBytes);
     w.append(QLatin1String("bitsPerRow"));  w.append(m.bitsPerRow);
     w.append(QLatin1String("ignoreScaling")); w.append(m.ignoreScaling);
+    w.append(QLatin1String("viewMode"));    w.append(m.viewMode);
+    w.append(QLatin1String("rightWindow")); w.append(m.rightWindow);
+    w.append(QLatin1String("valueNames"));
+    w.startArray(static_cast<quint64>(m.valueNames.size()));
+    for (const auto &vn : m.valueNames) {
+        w.startArray(2);
+        w.append(vn.first);
+        w.append(vn.second);
+        w.endArray();
+    }
+    w.endArray();
     w.endMap();
 }
 
@@ -1119,6 +1130,13 @@ static MapInfo decodeMapInfo(const QCborMap &m)
     mi.lineSkipBytes  = static_cast<int>(m[QLatin1String("lineSkip")].toInteger(0));
     mi.bitsPerRow     = static_cast<int>(m[QLatin1String("bitsPerRow")].toInteger(1));
     mi.ignoreScaling  = m[QLatin1String("ignoreScaling")].toBool();
+    mi.viewMode       = static_cast<int>(m[QLatin1String("viewMode")].toInteger(0));
+    mi.rightWindow    = static_cast<int>(m[QLatin1String("rightWindow")].toInteger(0));
+    for (const auto &vnv : m[QLatin1String("valueNames")].toArray()) {
+        const QCborArray pair = vnv.toArray();
+        if (pair.size() >= 2)
+            mi.valueNames.append({pair.at(0).toInteger(), pair.at(1).toString()});
+    }
     return mi;
 }
 
