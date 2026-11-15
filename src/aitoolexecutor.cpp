@@ -1404,6 +1404,32 @@ QVector<AIToolDef> AIToolExecutor::toolDefinitions()
     for (AIToolDef &d : defs)
         if (d.categories.isEmpty()) d.categories = {"read"};
 
+    // Paging controls for tools that return a full cell grid.
+    const QSet<QString> pagedValueTools = {
+        "get_map_values", "get_original_values",
+        "get_linked_rom_map_values", "get_version_map_values"
+    };
+    for (AIToolDef &d : defs) {
+        if (!pagedValueTools.contains(d.name)) continue;
+        QJsonObject schema = d.inputSchema;
+        QJsonObject props = schema.value("properties").toObject();
+        const auto addInt = [&props](const char *name, const char *desc, int defVal) {
+            QJsonObject p;
+            p["type"] = "integer";
+            p["description"] = desc;
+            p["default"] = defVal;
+            props[QLatin1String(name)] = p;
+        };
+        addInt("start_row", "Zero-based first row to return (default 0).", 0);
+        addInt("start_col", "Zero-based first column to return (default 0).", 0);
+        addInt("row_count", "Rows per page (default 64, maximum 256).", 64);
+        addInt("col_count", "Columns per page (default 64, maximum 256).", 64);
+        schema["properties"] = props;
+        d.inputSchema = schema;
+        d.description += " Large maps are paged: use start_row/start_col and row_count/col_count; "
+                         "the result reports has_more and a next window.";
+    }
+
     return defs;
 }
 
@@ -1688,18 +1714,51 @@ QString AIToolExecutor::toolGetProjectInfo()
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
 
-// Shared helper for reading map values from any ROM data with a custom base offset
-static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOrder byteOrder,
-                             uint32_t baseOff)
+// Shared helper for reading map values from any ROM data with a custom base offset.
+struct ValueWindow {
+    int startRow = 0;
+    int startCol = 0;
+    int rowCount = 64;
+    int colCount = 64;
+};
+
+static ValueWindow valueWindow(const QJsonObject &input)
 {
-    int cols = qMin(m.dimensions.x, 64);
-    int rows = qMin(m.dimensions.y, 64);
+    ValueWindow w;
+    w.startRow = qMax(0, input.value("start_row").toInt(0));
+    w.startCol = qMax(0, input.value("start_col").toInt(0));
+    w.rowCount = input.value("row_count").toInt(64);
+    w.colCount = input.value("col_count").toInt(64);
+    if (w.rowCount <= 0) w.rowCount = 64;
+    if (w.colCount <= 0) w.colCount = 64;
+    return w;
+}
+
+static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOrder byteOrder,
+                             uint32_t baseOff, const ValueWindow &window)
+{
+    const int fullCols = qMax(0, m.dimensions.x);
+    const int fullRows = qMax(0, m.dimensions.y);
+    const int startRow = qMin(qMax(0, window.startRow), fullRows);
+    const int startCol = qMin(qMax(0, window.startCol), fullCols);
+
+    constexpr int kMaxPageDim = 256;
+    constexpr int kMaxPageCells = 8192;
+    int reqRows = qBound(1, window.rowCount, kMaxPageDim);
+    int reqCols = qBound(1, window.colCount, kMaxPageDim);
+    if (qint64(reqRows) * reqCols > kMaxPageCells)
+        reqRows = qMax(1, kMaxPageCells / reqCols);
+
+    const int rows = qMin(reqRows, qMax(0, fullRows - startRow));
+    const int cols = qMin(reqCols, qMax(0, fullCols - startCol));
 
     QJsonArray rowsArr;
     for (int r = 0; r < rows; ++r) {
         QJsonArray rowArr;
         for (int c = 0; c < cols; ++c) {
-            const CodecResult value = decodeCell(m, romData, baseOff, r, c, byteOrder);
+            const CodecResult value = decodeCell(m, romData, baseOff,
+                                                 startRow + r, startCol + c,
+                                                 byteOrder);
             rowArr.append(QJsonValue(value.physicalValue));
         }
         rowsArr.append(rowArr);
@@ -1708,14 +1767,32 @@ static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOr
     QJsonObject result;
     result["name"]     = m.name;
     addMapIdentity(result, m);
+    result["start_row"] = startRow;
+    result["start_col"] = startCol;
     result["cols"]     = cols;
     result["rows"]     = rows;
+    result["full_cols"] = fullCols;
+    result["full_rows"] = fullRows;
     result["unit"]     = m.scaling.unit;
     result["values"]   = rowsArr;
-    if (cols < m.dimensions.x || rows < m.dimensions.y) {
-        result["truncated"] = true;
-        result["full_cols"] = m.dimensions.x;
-        result["full_rows"] = m.dimensions.y;
+
+    // Paging: tell the model exactly where the next window starts instead of
+    // silently stopping at 64x64.
+    const bool moreCols = (startCol + cols) < fullCols;
+    const bool moreRows = (startRow + rows) < fullRows;
+    const bool hasMore = moreCols || moreRows;
+    result["has_more"] = hasMore;
+    result["truncated"] = hasMore;
+    if (hasMore) {
+        QJsonObject next;
+        if (moreCols) {
+            next["start_row"] = startRow;
+            next["start_col"] = startCol + cols;
+        } else {
+            next["start_row"] = startRow + rows;
+            next["start_col"] = 0;
+        }
+        result["next"] = next;
     }
     return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
 }
@@ -1729,7 +1806,8 @@ QString AIToolExecutor::toolGetMapValues(const QJsonObject &input)
     QString name = input["name"].toString();
     MapInfo *m = findMap(name);
     if (!m) return mapNotFound(name);
-    return readMapValues(*m, targetDataConst(), m_project->byteOrder, mapOffsetInTarget(*m));
+    return readMapValues(*m, targetDataConst(), m_project->byteOrder,
+                         mapOffsetInTarget(*m), valueWindow(input));
 }
 
 QString AIToolExecutor::toolGetOriginalValues(const QJsonObject &input)
@@ -1743,7 +1821,7 @@ QString AIToolExecutor::toolGetOriginalValues(const QJsonObject &input)
         return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
     return readMapValues(*m, m_project->originalData, m_project->byteOrder,
-                         m->address + m->mapDataOffset);
+                         m->address + m->mapDataOffset, valueWindow(input));
 }
 
 QString AIToolExecutor::toolGetModifiedMaps()
@@ -2364,7 +2442,8 @@ QString AIToolExecutor::toolGetLinkedRomMapValues(const QJsonObject &input)
     }
 
     uint32_t baseOff = lr.mapOffsets[m->name] + m->mapDataOffset;
-    return readMapValues(*m, lr.data, m_project->byteOrder, baseOff);
+    return readMapValues(*m, lr.data, m_project->byteOrder, baseOff,
+                         valueWindow(input));
 }
 
 QString AIToolExecutor::toolCompareWithLinkedRom(const QJsonObject &input)
@@ -2466,7 +2545,7 @@ QString AIToolExecutor::toolGetVersionMapValues(const QJsonObject &input)
     }
 
     return readMapValues(*m, m_project->versions[idx].data, m_project->byteOrder,
-                         m->address + m->mapDataOffset);
+                         m->address + m->mapDataOffset, valueWindow(input));
 }
 
 QString AIToolExecutor::toolRestoreVersion(const QJsonObject &input)
