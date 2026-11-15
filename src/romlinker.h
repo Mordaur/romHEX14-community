@@ -15,6 +15,7 @@
 // Result for a single map after linking
 struct MapLinkResult {
     QString  mapName;
+    QString  mapUid;         // stable RX14 map identity
     uint32_t refAddress    = 0;   // offset in reference ROM
     uint32_t linkedAddress = 0;   // offset in target ROM (0 if not found)
     int      confidence    = 0;   // 0–100

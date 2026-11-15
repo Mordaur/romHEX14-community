@@ -5,6 +5,7 @@
  */
 
 #include "project.h"
+#include "mapident.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -24,6 +25,45 @@
 #include "annotations/AnnotationStore.h"
 
 Project::Project(QObject *parent) : QObject(parent) {}
+
+void Project::ensureMapUids()
+{
+    assignStableMapUids(maps);
+}
+
+MapInfo *Project::mapByUid(const QString &uid)
+{
+    if (uid.isEmpty()) return nullptr;
+    for (MapInfo &m : maps)
+        if (m.uid == uid) return &m;
+    return nullptr;
+}
+
+const MapInfo *Project::mapByUid(const QString &uid) const
+{
+    if (uid.isEmpty()) return nullptr;
+    for (const MapInfo &m : maps)
+        if (m.uid == uid) return &m;
+    return nullptr;
+}
+
+void Project::refreshMapLinkReferences()
+{
+    refreshStableMapLinks(maps);
+
+    // Upgrade legacy name-keyed linked-ROM offsets to UID keys.  Duplicate
+    // names still share the old value, but new links and all subsequent
+    // lookups use the stable UID.
+    for (LinkedRom &lr : linkedRoms) {
+        for (const MapInfo &m : maps) {
+            if (m.uid.isEmpty()) continue;
+            if (!lr.mapOffsetsByUid.contains(m.uid) && lr.mapOffsets.contains(m.name))
+                lr.mapOffsetsByUid.insert(m.uid, lr.mapOffsets.value(m.name));
+            if (!lr.mapConfidenceByUid.contains(m.uid) && lr.mapConfidence.contains(m.name))
+                lr.mapConfidenceByUid.insert(m.uid, lr.mapConfidence.value(m.name));
+        }
+    }
+}
 
 bool Project::applyRomPatches(const QVector<QPair<int, QByteArray>> &patches,
                               const QString &description)
@@ -498,9 +538,10 @@ static void cborWriteAxisInfoFull(QCborStreamWriter &w, const AxisInfo &ax)
 
 static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
 {
-    w.startMap(35);
+    w.startMap(38);
     w.append(QLatin1String("name"));        w.append(m.name);
     w.append(QLatin1String("id"));          w.append(m.id);
+    w.append(QLatin1String("uid"));         w.append(m.uid);
     w.append(QLatin1String("desc"));        w.append(m.description);
     w.append(QLatin1String("type"));        w.append(m.type);
     w.append(QLatin1String("rawAddr"));     w.append(static_cast<qint64>(m.rawAddress));
@@ -527,6 +568,8 @@ static void cborWriteMapInfo(QCborStreamWriter &w, const MapInfo &m)
     w.append(QLatin1String("folder"));      w.append(m.folderPath);
     w.append(QLatin1String("marker"));      w.append(m.markerPos);
     w.append(QLatin1String("mapLink"));     w.append(m.mapLink);
+    w.append(QLatin1String("mapLinkUid"));  w.append(m.mapLinkUid);
+    w.append(QLatin1String("mapLinkMul"));  w.append(m.mapLinkMultiply);
     w.append(QLatin1String("skipBytes"));   w.append(m.skipBytes);
     w.append(QLatin1String("lineSkip"));    w.append(m.lineSkipBytes);
     w.append(QLatin1String("bitsPerRow"));  w.append(m.bitsPerRow);
@@ -863,8 +906,8 @@ static QByteArray encodeLink(const Project &p)
     w.startArray(static_cast<quint64>(p.linkedRoms.size()));
     for (const auto &lr : p.linkedRoms) {
         // Count: label, filePath, data, importedAt, isReference, sourceProjectPath,
-        //        mapOffsets, mapConfidence = 8
-        w.startMap(8);
+        //        mapOffsets, mapConfidence, mapOffsetsByUid, mapConfidenceByUid = 10
+        w.startMap(10);
         w.append(QLatin1String("label"));     w.append(lr.label);
         w.append(QLatin1String("filePath"));  w.append(lr.filePath);
         w.append(QLatin1String("data"));
@@ -884,6 +927,22 @@ static QByteArray encodeLink(const Project &p)
         w.append(QLatin1String("mapConfidence"));
         w.startMap(static_cast<quint64>(lr.mapConfidence.size()));
         for (auto it = lr.mapConfidence.constBegin(); it != lr.mapConfidence.constEnd(); ++it) {
+            w.append(it.key());
+            w.append(it.value());
+        }
+        w.endMap();
+
+        w.append(QLatin1String("mapOffsetsByUid"));
+        w.startMap(static_cast<quint64>(lr.mapOffsetsByUid.size()));
+        for (auto it = lr.mapOffsetsByUid.constBegin(); it != lr.mapOffsetsByUid.constEnd(); ++it) {
+            w.append(it.key());
+            w.append(static_cast<qint64>(it.value()));
+        }
+        w.endMap();
+
+        w.append(QLatin1String("mapConfidenceByUid"));
+        w.startMap(static_cast<quint64>(lr.mapConfidenceByUid.size()));
+        for (auto it = lr.mapConfidenceByUid.constBegin(); it != lr.mapConfidenceByUid.constEnd(); ++it) {
             w.append(it.key());
             w.append(it.value());
         }
@@ -921,8 +980,12 @@ static QByteArray encodeStar(const Project &p)
 // saveToStream
 // ═══════════════════════════════════════════════════════════════════════════════
 
-bool Project::saveToStream(QIODevice *out, QString *err) const
+bool Project::saveToStream(QIODevice *out, QString *err)
 {
+    // Assign stable identities and make the wire-format map-link indices
+    // consistent with the current map order before encoding.
+    refreshMapLinkReferences();
+
     if (!out->isWritable()) {
         if (err) *err = QStringLiteral("Device is not writable");
         return false;
@@ -1106,6 +1169,7 @@ static MapInfo decodeMapInfo(const QCborMap &m)
     MapInfo mi;
     mi.name           = m[QLatin1String("name")].toString();
     mi.id             = m[QLatin1String("id")].toString();
+    mi.uid            = m[QLatin1String("uid")].toString();
     mi.description    = m[QLatin1String("desc")].toString();
     mi.type           = normalizeLegacyMapType(m[QLatin1String("type")].toString());
     mi.rawAddress     = static_cast<uint32_t>(m[QLatin1String("rawAddr")].toInteger());
@@ -1132,6 +1196,8 @@ static MapInfo decodeMapInfo(const QCborMap &m)
     mi.folderPath     = m[QLatin1String("folder")].toString();
     mi.markerPos      = static_cast<int>(m[QLatin1String("marker")].toInteger(0));
     mi.mapLink        = static_cast<int>(m[QLatin1String("mapLink")].toInteger(-1));
+    mi.mapLinkUid     = m[QLatin1String("mapLinkUid")].toString();
+    mi.mapLinkMultiply = m[QLatin1String("mapLinkMul")].toBool();
     mi.skipBytes      = static_cast<int>(m[QLatin1String("skipBytes")].toInteger(0));
     mi.lineSkipBytes  = static_cast<int>(m[QLatin1String("lineSkip")].toInteger(0));
     mi.bitsPerRow     = static_cast<int>(m[QLatin1String("bitsPerRow")].toInteger(1));
@@ -1281,6 +1347,7 @@ static void decodeMaps(Project *p, const QByteArray &payload)
     const QCborArray arr = root[QLatin1String("maps")].toArray();
     for (const auto &mv : arr)
         p->maps.append(decodeMapInfo(mv.toMap()));
+    p->refreshMapLinkReferences();
 }
 
 static void decodeAutoMaps(Project *p, const QByteArray &payload)
@@ -1365,6 +1432,14 @@ static void decodeLink(Project *p, const QByteArray &payload)
         const QCborMap conf = l[QLatin1String("mapConfidence")].toMap();
         for (auto it = conf.constBegin(); it != conf.constEnd(); ++it)
             lr.mapConfidence[it.key().toString()] = static_cast<int>(it.value().toInteger());
+
+        const QCborMap uidOffsets = l[QLatin1String("mapOffsetsByUid")].toMap();
+        for (auto it = uidOffsets.constBegin(); it != uidOffsets.constEnd(); ++it)
+            lr.mapOffsetsByUid[it.key().toString()] = static_cast<uint32_t>(it.value().toInteger());
+
+        const QCborMap uidConf = l[QLatin1String("mapConfidenceByUid")].toMap();
+        for (auto it = uidConf.constBegin(); it != uidConf.constEnd(); ++it)
+            lr.mapConfidenceByUid[it.key().toString()] = static_cast<int>(it.value().toInteger());
 
         p->linkedRoms.append(lr);
     }
@@ -1472,6 +1547,7 @@ Project *Project::loadFromStream(QIODevice *in, QObject *parent, QString *err)
     if (!hasRomO)
         proj->originalData = proj->currentData;
 
+    proj->refreshMapLinkReferences();
     proj->finalizeVersionModel();
     return proj;
 }
@@ -1552,6 +1628,7 @@ static QJsonObject saveMapInfo(const MapInfo &m)
     QJsonObject o;
     o["name"]       = m.name;
     o["id"]         = m.id;
+    o["uid"]        = m.uid;
     o["desc"]       = m.description;
     o["type"]       = m.type;
     o["addr"]       = QString("0x%1").arg(m.address, 0, 16);
@@ -1579,6 +1656,9 @@ static QJsonObject saveMapInfo(const MapInfo &m)
         o["colMajor"] = true;
     if (!m.folderPath.isEmpty())
         o["folder"] = m.folderPath;
+    if (m.mapLink != -1) o["mapLink"] = m.mapLink;
+    if (!m.mapLinkUid.isEmpty()) o["mapLinkUid"] = m.mapLinkUid;
+    if (m.mapLinkMultiply) o["mapLinkMul"] = true;
     return o;
 }
 
@@ -1587,6 +1667,7 @@ static MapInfo loadMapInfo(const QJsonObject &o)
     MapInfo m;
     m.name           = o["name"].toString();
     m.id             = o["id"].toString();
+    m.uid            = o["uid"].toString();
     m.description    = o["desc"].toString();
     m.type           = normalizeLegacyMapType(o["type"].toString());
     m.address        = o["addr"].toString().toUInt(nullptr, 0);
@@ -1609,6 +1690,9 @@ static MapInfo loadMapInfo(const QJsonObject &o)
     m.linkConfidence = o["linkConf"].toInt(0);
     m.columnMajor    = o["colMajor"].toBool(false);
     m.folderPath     = o["folder"].toString();
+    m.mapLink        = o["mapLink"].toInt(-1);
+    m.mapLinkUid     = o["mapLinkUid"].toString();
+    m.mapLinkMultiply = o["mapLinkMul"].toBool(false);
     return m;
 }
 
@@ -1750,6 +1834,12 @@ Project *Project::openLegacyJson(const QString &path, QObject *parent)
         auto confidence = lObj["mapConfidence"].toObject();
         for (auto it = confidence.constBegin(); it != confidence.constEnd(); ++it)
             lr.mapConfidence[it.key()] = it.value().toInt();
+        auto uidOffsets = lObj["mapOffsetsByUid"].toObject();
+        for (auto it = uidOffsets.constBegin(); it != uidOffsets.constEnd(); ++it)
+            lr.mapOffsetsByUid[it.key()] = it.value().toString().toUInt(nullptr, 0);
+        auto uidConfidence = lObj["mapConfidenceByUid"].toObject();
+        for (auto it = uidConfidence.constBegin(); it != uidConfidence.constEnd(); ++it)
+            lr.mapConfidenceByUid[it.key()] = it.value().toInt();
         proj->linkedRoms.append(lr);
     }
 
@@ -1789,6 +1879,8 @@ Project *Project::openLegacyJson(const QString &path, QObject *parent)
         d.modifications = dObj["mods"].toString();
         proj->dynoLog.append(d);
     }
+
+    proj->refreshMapLinkReferences();
 
     // ── Auto-migrate to new binary format ────────────────────────────────────
     // Promote legacy working-ROM/snapshot data into first-class versions first,

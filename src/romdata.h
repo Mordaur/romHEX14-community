@@ -145,12 +145,15 @@ struct AxisInfo {
 struct MapInfo {
     QString name;
     QString id;            // WinOLS Technical Identifier / Map ID (e.g. "med17.9_compress")
+    QString uid;           // Stable RX14 identity (assigned once, persisted)
     QString description;
     QString type;          // MAP, CURVE, VALUE, VAL_BLK, MAP_INVERSE
                            // MAP_INVERSE is an axis-role interpretation; dimensions and
                            // cell storage remain unchanged.
     int markerPos = 0;     // WinOLS per-map `marker` byte (+0x1A0, gate 268)
     int mapLink = -1;      // WinOLS +0x90 linked-map selector/operator (-1 = none)
+    QString mapLinkUid;    // Stable target UID for map-index operands
+    bool mapLinkMultiply = false; // true = 100000000+i factor link, false = offset link
     uint32_t rawAddress = 0;
     uint32_t address = 0;  // file offset (rawAddress - baseAddress)
     int length = 0;

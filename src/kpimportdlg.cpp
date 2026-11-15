@@ -6,6 +6,7 @@
 
 #include "kpimportdlg.h"
 #include "appconstants.h"
+#include "mapident.h"
 #include <QTableWidget>
 #include <QHeaderView>
 #include <QPushButton>
@@ -262,9 +263,13 @@ KPImportDlg::KPImportDlg(const KPVehicleInfo &info,
     : QDialog(parent), m_romSize(romSize), m_romData(romData)
 {
     m_maps = maps;
+    // Resolve WinOLS index links before the display sort changes the array
+    // order, then rebuild the indices against the sorted order.
+    refreshStableMapLinks(m_maps);
     std::sort(m_maps.begin(), m_maps.end(), [](const MapInfo &a, const MapInfo &b) {
         return a.address < b.address;
     });
+    refreshStableMapLinks(m_maps);
 
     buildUi(info, m_maps);
     setWindowTitle(tr("Import Map Pack"));

@@ -450,6 +450,8 @@ void MapPackDlg::onApply()
         ++added;
     }
 
+    if (added > 0)
+        m_project->refreshMapLinkReferences();
     emit m_project->dataChanged();
 
     QString msg = defOnly

@@ -9,6 +9,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QBuffer>
+#include <utility>
 
 #include "../src/project.h"
 #include "../src/io/ols/OlsProjectImporter.h"
@@ -265,6 +266,103 @@ static void testMapMetadata()
     delete loaded;
 }
 
+static void testMapIdentityAndLinks()
+{
+    qDebug() << "\n=== stable map ids / link refs ===";
+    Project p;
+    p.currentData = rom('A');
+    p.originalData = p.currentData;
+
+    MapInfo a;
+    a.name = "A";
+    a.type = "VALUE";
+    a.address = 0;
+    a.dimensions = {1, 1};
+    a.dataSize = 1;
+    a.cellDataType = 1;
+    MapInfo b = a; b.name = "B"; b.address = 1;
+    MapInfo c = a; c.name = "C"; c.address = 2;
+
+    a.mapLink = 100000001;   // factor link to B
+    b.mapLink = 2;           // offset link to C
+    p.maps = {a, b, c};
+    p.refreshMapLinkReferences();
+
+    CHECK(p.maps[0].uid != p.maps[1].uid && p.maps[1].uid != p.maps[2].uid,
+          "maps receive unique stable UIDs");
+    CHECK(p.maps[0].mapLinkUid == p.maps[1].uid && p.maps[0].mapLinkMultiply,
+          "factor link resolves to target UID");
+    CHECK(p.maps[1].mapLinkUid == p.maps[2].uid && !p.maps[1].mapLinkMultiply,
+          "offset link resolves to target UID");
+    CHECK(p.maps[0].mapLink == 100000001 && p.maps[1].mapLink == 2,
+          "WinOLS indices remain in sync");
+
+    // Delete the first map: B's link must follow C to its new index, not keep
+    // pointing at the stale numeric slot.
+    p.maps.removeAt(0);
+    p.refreshMapLinkReferences();
+    CHECK(p.maps.size() == 2, "map deleted");
+    CHECK(p.maps[0].mapLinkUid == p.maps[1].uid && p.maps[0].mapLink == 1,
+          "offset link follows target after deletion");
+    CHECK(p.maps[0].mapLinkUid != a.uid, "link to deleted map is gone");
+
+    Project reordered;
+    reordered.maps = p.maps;
+    std::swap(reordered.maps[0], reordered.maps[1]);
+    reordered.refreshMapLinkReferences();
+    CHECK(reordered.maps[1].mapLinkUid == reordered.maps[0].uid
+              && reordered.maps[1].mapLink == 0,
+          "link index follows a map reorder");
+
+    LinkedRom lr;
+    lr.label = "Linked";
+    lr.mapOffsetsByUid["uid-linked"] = 0x300;
+    lr.mapConfidenceByUid["uid-linked"] = 95;
+    lr.mapOffsets["B"] = 0x400;              // legacy name key
+    lr.mapConfidence["B"] = 80;              // legacy name key
+    p.linkedRoms.append(lr);
+    p.refreshMapLinkReferences();
+    CHECK(p.linkedRoms[0].mapOffsetsByUid.value(p.maps[0].uid) == 0x400,
+          "legacy name offset upgrades to map UID");
+    CHECK(p.linkedRoms[0].mapConfidenceByUid.value(p.maps[0].uid) == 80,
+          "legacy name confidence upgrades to map UID");
+
+    QBuffer buf;
+    buf.open(QIODevice::ReadWrite);
+    QString err;
+    CHECK(p.saveToStream(&buf, &err), "save stable map links");
+    buf.seek(0);
+    Project *loaded = Project::loadFromStream(&buf);
+    CHECK(loaded && loaded->maps.size() == 2, "stable map links load");
+    if (loaded && loaded->maps.size() == 2) {
+        CHECK(loaded->maps[0].uid == p.maps[0].uid
+                  && loaded->maps[1].uid == p.maps[1].uid,
+              "map UIDs persisted");
+        CHECK(loaded->maps[0].mapLinkUid == p.maps[1].uid
+                  && loaded->maps[0].mapLink == 1,
+              "stable link target persisted and re-indexed");
+        CHECK(loaded->linkedRoms.size() == 1, "linked ROM loads");
+        if (loaded->linkedRoms.size() == 1) {
+            MapInfo uidMap = a; uidMap.uid = "uid-linked"; uidMap.name = "Same";
+            const uint32_t *uidOff = loaded->linkedRoms[0].offsetFor(uidMap);
+            CHECK(uidOff && *uidOff == 0x300,
+                  "UID-keyed linked ROM offset persists");
+            CHECK(loaded->linkedRoms[0].confidenceFor(uidMap) == 95,
+                  "UID-keyed linked ROM confidence persists");
+        }
+    }
+    delete loaded;
+
+    lr.mapOffsets["Same"] = 0x100;
+    MapInfo byName = a;  byName.uid = "uid-a"; byName.name = "Same";
+    MapInfo byUid  = a;  byUid.uid  = "uid-b"; byUid.name  = "Same";
+    lr.mapOffsetsByUid["uid-b"] = 0x200;
+    const uint32_t *nameOff = lr.offsetFor(byName);
+    const uint32_t *uidOff  = lr.offsetFor(byUid);
+    CHECK(nameOff && *nameOff == 0x100, "legacy name offset still works");
+    CHECK(uidOff && *uidOff == 0x200, "UID offset wins for duplicate names");
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
@@ -276,6 +374,7 @@ int main(int argc, char **argv)
     testVersionMetadata();
     testChangedMaps();
     testMapMetadata();
+    testMapIdentityAndLinks();
     qDebug() << "\n" << passes << "passed," << failures << "failed";
     return failures ? 1 : 0;
 }

@@ -103,10 +103,34 @@ struct LinkedRom {
     QDateTime  importedAt;
     bool       isReference = false;  // true = this is the factory/base ROM
     QString    sourceProjectPath;    // path of the project this was linked FROM (for bidirectional comparison)
-    // map name → file offset in this ROM (populated by RomLinker, confidence ≥ 60 only)
+    // map name → file offset in this ROM (legacy key; kept for old projects)
     QMap<QString, uint32_t> mapOffsets;
-    // map name → link confidence 0–100 (ALL maps, including 40% delta-guesses)
+    // map name → link confidence 0–100 (legacy key; kept for old projects)
     QMap<QString, int>      mapConfidence;
+    // map UID → file offset / confidence in this ROM (preferred; duplicate-safe)
+    QMap<QString, uint32_t> mapOffsetsByUid;
+    QMap<QString, int>      mapConfidenceByUid;
+
+    const uint32_t *offsetFor(const MapInfo &map) const {
+        if (!map.uid.isEmpty()) {
+            auto it = mapOffsetsByUid.constFind(map.uid);
+            if (it != mapOffsetsByUid.constEnd()) return &it.value();
+        }
+        auto it = mapOffsets.constFind(map.name);
+        return it != mapOffsets.constEnd() ? &it.value() : nullptr;
+    }
+    bool hasOffsetFor(const MapInfo &map) const { return offsetFor(map) != nullptr; }
+    uint32_t offsetFor(const MapInfo &map, uint32_t fallback) const {
+        const uint32_t *p = offsetFor(map);
+        return p ? *p : fallback;
+    }
+    int confidenceFor(const MapInfo &map) const {
+        if (!map.uid.isEmpty()) {
+            auto it = mapConfidenceByUid.constFind(map.uid);
+            if (it != mapConfidenceByUid.constEnd()) return it.value();
+        }
+        return mapConfidence.value(map.name, 0);
+    }
 };
 
 class Project : public QObject {
@@ -293,8 +317,14 @@ public:
     bool saveAs(const QString &path);
     static Project *open(const QString &path, QObject *parent = nullptr);
 
+    // Stable map identity and WinOLS index-link maintenance.
+    void ensureMapUids();
+    void refreshMapLinkReferences();
+    MapInfo *mapByUid(const QString &uid);
+    const MapInfo *mapByUid(const QString &uid) const;
+
     // Binary format (RX14 container)
-    bool saveToStream(QIODevice *out, QString *err = nullptr) const;
+    bool saveToStream(QIODevice *out, QString *err = nullptr);
     static Project *loadFromStream(QIODevice *in, QObject *parent = nullptr,
                                    QString *err = nullptr);
 
@@ -349,16 +379,25 @@ private:
     mutable QString m_lastError;
 };
 
-inline QString projectMapStarKey(const MapInfo &map)
+inline QString legacyProjectMapStarKey(const MapInfo &map)
 {
     return QStringLiteral("map:%1:%2")
         .arg(map.address, 8, 16, QChar('0')).arg(map.name);
 }
 
+inline QString projectMapStarKey(const MapInfo &map)
+{
+    if (!map.uid.isEmpty())
+        return QStringLiteral("uid:%1").arg(map.uid);
+    return legacyProjectMapStarKey(map);
+}
+
 inline bool isProjectMapStarred(const Project &project, const MapInfo &map)
 {
-    // Legacy projects stored only names, which marked every duplicate name.
+    // Legacy projects stored only names (which marked every duplicate name)
+    // or address:name pairs; both remain readable.
     return project.starredMaps.contains(projectMapStarKey(map))
+        || project.starredMaps.contains(legacyProjectMapStarKey(map))
         || project.starredMaps.contains(map.name);
 }
 
@@ -367,7 +406,9 @@ inline void setProjectMapStarred(Project &project, const MapInfo &map, bool star
     // Upgrade a legacy name-only star the first time it is changed. This
     // preserves old projects' visible stars while allowing duplicate names to
     // be managed independently from then on.
-    if (project.starredMaps.remove(map.name)) {
+    const bool legacyName = project.starredMaps.remove(map.name);
+    project.starredMaps.remove(legacyProjectMapStarKey(map));
+    if (legacyName) {
         for (const auto &candidate : project.maps) {
             if (candidate.name == map.name)
                 project.starredMaps.insert(projectMapStarKey(candidate));

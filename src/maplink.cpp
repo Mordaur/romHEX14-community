@@ -60,25 +60,42 @@ MapLinkAdjustment MapLink::resolve(const MapInfo &map, int linkedCellIndex,
 {
     MapLinkAdjustment adjustment;
     const int selector = map.mapLink;
-    if (selector < 0) return adjustment;
 
     const int mapCount = maps.size();
-    auto applyLinked = [&](int index, bool multiply) {
-        if (index < 0 || index >= mapCount) return;
+    auto applyLinked = [&](const MapInfo &linked, bool multiply) {
         double value = 0.0;
-        if (!linkedValue(maps[index], linkedCellIndex, data, projectByteOrder, &value))
+        if (!linkedValue(linked, linkedCellIndex, data, projectByteOrder, &value))
             return;
         if (multiply) adjustment.factor *= value;
         else          adjustment.offset += value;
         adjustment.active = true;
     };
 
+    // Prefer the stable UID target.  The numeric selector remains the
+    // WinOLS-compatible wire value and is kept in sync by
+    // Project::refreshMapLinkReferences().
+    if (!map.mapLinkUid.isEmpty()) {
+        for (const MapInfo &linked : maps) {
+            if (linked.uid != map.mapLinkUid) continue;
+            applyLinked(linked, map.mapLinkMultiply);
+            return adjustment;
+        }
+        return adjustment;   // target deleted or unresolved
+    }
+
+    if (selector < 0) return adjustment;
+
+    auto applyLinkedIndex = [&](int index, bool multiply) {
+        if (index < 0 || index >= mapCount) return;
+        applyLinked(maps[index], multiply);
+    };
+
     if (selector < mapCount) {
-        applyLinked(selector, false);
+        applyLinkedIndex(selector, false);
         return adjustment;
     }
     if (selector >= 100000000 && selector < 100000000 + mapCount) {
-        applyLinked(selector - 100000000, true);
+        applyLinkedIndex(selector - 100000000, true);
         return adjustment;
     }
 

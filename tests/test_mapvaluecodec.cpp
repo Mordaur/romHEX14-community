@@ -214,6 +214,25 @@ static void testMapLinks()
     adj = MapLink::resolve(host, 0, 0, 0, maps, data, ByteOrder::BigEndian);
     CHECK(!adj.active && adj.factor == 1.0 && adj.offset == 0.0,
           "unlinked map is neutral");
+
+    // Stable UID target must win over a stale numeric index after reorder.
+    MapInfo linkedUid = linked;
+    linkedUid.uid = "target-uid";
+    MapInfo hostUid = host;
+    hostUid.uid = "host-uid";
+    hostUid.mapLink = 0;                  // stale: points at host itself
+    hostUid.mapLinkUid = "target-uid";
+    hostUid.mapLinkMultiply = false;
+    const QVector<MapInfo> reordered{hostUid, linkedUid};
+    adj = MapLink::resolve(hostUid, 0, 0, 0, reordered, data,
+                           ByteOrder::BigEndian);
+    CHECK(adj.active && adj.offset == 3.0, "UID link survives map reorder");
+
+    hostUid.mapLinkMultiply = true;
+    adj = MapLink::resolve(hostUid, 0, 0, 0, reordered, data,
+                           ByteOrder::BigEndian);
+    CHECK(adj.active && adj.factor == 3.0,
+          "UID factor link survives map reorder");
 }
 
 static void testWriteRounding()

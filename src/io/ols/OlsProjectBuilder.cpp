@@ -87,6 +87,7 @@ QVector<Project *> buildProjectsFromOlsImport(const OlsImportResult &result,
     p->currentData  = v0.romData;
     p->originalData = v0.romData;
     p->maps         = v0.maps;
+    p->refreshMapLinkReferences();
     capturePrimarySegments(v0.segments, p->olsSegments);
 
     // Every OLS version is a first-class, editable version (version 0 is the

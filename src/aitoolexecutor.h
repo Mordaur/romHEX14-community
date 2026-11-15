@@ -19,7 +19,10 @@ class AIToolExecutor : public QObject {
 public:
     explicit AIToolExecutor(QObject *parent = nullptr);
 
-    void setProject(Project *project) { m_project = project; }
+    void setProject(Project *project) {
+        m_project = project;
+        if (m_project) m_project->refreshMapLinkReferences();
+    }
 
     // Execute a tool call. Returns JSON result string.
     // For write operations, shows a confirmation dialog first.

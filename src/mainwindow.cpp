@@ -174,6 +174,8 @@ static QString workspaceProjectKey(const Project *project)
 
 static QString mapTreeKey(const Project *project, const MapInfo &map)
 {
+    if (!map.uid.isEmpty())
+        return QStringLiteral("%1:uid:%2").arg(workspaceProjectKey(project), map.uid);
     return QStringLiteral("%1:%2:%3")
         .arg(workspaceProjectKey(project))
         .arg(map.cellDataStart(), 0, 16)
@@ -1957,8 +1959,10 @@ void MainWindow::buildLeftPanel()
                 entry.project->modified = true;
                 changedProjects.insert(entry.project);
             }
-            for (Project *project : changedProjects)
+            for (Project *project : changedProjects) {
+                project->refreshMapLinkReferences();
                 emit project->dataChanged();
+            }
             refreshProjectTree();
             return;
         }
@@ -2135,8 +2139,10 @@ void MainWindow::buildLeftPanel()
                 entry.project->modified = true;
                 changedProjects.insert(entry.project);
             }
-            for (Project *project : changedProjects)
+            for (Project *project : changedProjects) {
+                project->refreshMapLinkReferences();
                 emit project->dataChanged();
+            }
             refreshProjectTree();
             return;
         }
@@ -4228,15 +4234,16 @@ void MainWindow::spawnLinkedRomSubwindowsFor(Project *parent)
         // Build per-map info using the saved offsets if present.
         for (const MapInfo &m : parent->maps) {
             MapInfo nm = m;
-            nm.linkConfidence = lr.mapConfidence.value(m.name, 0);
-            if (lr.mapOffsets.contains(m.name)) {
-                const uint32_t linkedAddr = lr.mapOffsets[m.name];
+            nm.linkConfidence = lr.confidenceFor(m);
+            if (const uint32_t *linkedOffset = lr.offsetFor(m)) {
+                const uint32_t linkedAddr = *linkedOffset;
                 const int64_t  delta = (int64_t)linkedAddr - (int64_t)m.address;
                 nm.address    = linkedAddr;
                 nm.rawAddress = (uint32_t)((int64_t)m.rawAddress + delta);
             }
             child->maps.append(nm);
         }
+        child->refreshMapLinkReferences();
         // child is freshly loaded from disk-snapshot — not modified.
         child->modified = false;
 
@@ -4933,6 +4940,7 @@ void MainWindow::loadA2LIntoProject(Project *project, const QString &a2lPath)
         }
 
         project->maps        = validMaps;
+        project->refreshMapLinkReferences();
         project->groups      = m_parser->groups();
         project->byteOrder   = m_parser->byteOrder();
         project->baseAddress = m_parser->baseAddress();
@@ -5162,6 +5170,8 @@ void MainWindow::actImportKP(const QString &droppedPath)
         return;
     }
 
+    if (added > 0)
+        proj->refreshMapLinkReferences();
     proj->modified = true;
     emit proj->dataChanged();   // tree refresh + autosave
 
@@ -8930,6 +8940,7 @@ void MainWindow::actAutoDetectMaps()
             if (!dup) { proj->maps.append(m); ++added; }
         }
         if (added > 0) {
+            proj->refreshMapLinkReferences();
             proj->modified = true;
             emit proj->dataChanged();
             refreshProjectTree();
@@ -8946,7 +8957,7 @@ void MainWindow::actAutoDetectMaps()
 
 MainWindow::MapEditorKey MainWindow::mapEditorKey(const MapInfo &map)
 {
-    return {map.id.trimmed(), map.cellDataStart()};
+    return {map.uid.isEmpty() ? map.id.trimmed() : map.uid, map.cellDataStart()};
 }
 
 ads::CDockWidget *MainWindow::projectDock(Project *project) const
@@ -9624,6 +9635,7 @@ void MainWindow::actLinkRom()
         return;
     }
 
+    proj->ensureMapUids();
     RomLinkDialog dlg(proj, this);
     if (dlg.exec() != QDialog::Accepted) return;
 
@@ -9665,10 +9677,10 @@ void MainWindow::actLinkRom()
     for (const MapInfo &m : proj->maps) {
         MapInfo nm = m;
         // Set confidence from linker results (0 if map was not processed by linker)
-        nm.linkConfidence = lr.mapConfidence.value(m.name, 0);
+        nm.linkConfidence = lr.confidenceFor(m);
 
-        if (lr.mapOffsets.contains(m.name)) {
-            uint32_t linked = lr.mapOffsets[m.name];
+        if (const uint32_t *linkedOffset = lr.offsetFor(m)) {
+            uint32_t linked = *linkedOffset;
             int64_t  delta  = (int64_t)linked - (int64_t)m.address;
             nm.address    = linked;
             nm.rawAddress = (uint32_t)((int64_t)m.rawAddress + delta);
@@ -9687,6 +9699,7 @@ void MainWindow::actLinkRom()
         }
         newProj->maps.append(nm);
     }
+    newProj->refreshMapLinkReferences();
 
     newProj->modified = true;
     m_projects.append(newProj);
@@ -9773,7 +9786,8 @@ void MainWindow::actLinkRom()
 
     statusBar()->showMessage(tr("Linked ROM '%1' opened — %2/%3 maps located.")
         .arg(lr.label)
-        .arg(lr.mapOffsets.size())
+        .arg(lr.mapOffsetsByUid.isEmpty() ? lr.mapOffsets.size()
+                                          : lr.mapOffsetsByUid.size())
         .arg(proj->maps.size()));
 }
 
@@ -10966,6 +10980,7 @@ void MainWindow::actImportXdf(const QString &droppedPath)
                 .arg(skipped).arg(outOfBounds));
         return;
     }
+    proj->refreshMapLinkReferences();
     proj->modified = true;
     emit proj->dataChanged();   // tree refresh + autosave
     QString msg = tr("Imported %1 maps from XDF").arg(added);

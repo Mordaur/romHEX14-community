@@ -326,6 +326,7 @@ void bindStubApi(sol::state &L, LuaEngine *engine)
         if (!(flags & kSkipData))            p->currentData = r.versions[v].romData;
         if (!(flags & kSkipMaps)) {
             p->maps = r.versions[v].maps;
+            p->refreshMapLinkReferences();
             engine->mainWindow()->luaClearLastCreatedMap(p);
         }
         if (!(flags & kPreserveByteOrder))   p->byteOrder   = r.versions[v].byteOrder;
@@ -622,6 +623,7 @@ void bindStubApi(sol::state &L, LuaEngine *engine)
         m.type = QStringLiteral("MAP");
         const int newMapIndex = int(p->maps.size());
         p->maps.push_back(m);
+        p->ensureMapUids();
         engine->mainWindow()->luaRememberLastCreatedMap(p, newMapIndex);
         // Iter 10.4: mark project as modified + tell UI so Save Project /
         // diff overlays react to the new map.
@@ -652,6 +654,7 @@ void bindStubApi(sol::state &L, LuaEngine *engine)
         int removed = before - p->maps.size();
         if (removed > 0) {
             engine->mainWindow()->luaClearLastCreatedMap(p);
+            p->refreshMapLinkReferences();
             p->modified = true;
             emit p->dataChanged();
         }
@@ -671,6 +674,7 @@ void bindStubApi(sol::state &L, LuaEngine *engine)
         p->maps.erase(it, p->maps.end());
         if (p->maps.size() != before) {
             engine->mainWindow()->luaClearLastCreatedMap(p);
+            p->refreshMapLinkReferences();
             p->modified = true;
             emit p->dataChanged();
         }
@@ -703,6 +707,7 @@ void bindStubApi(sol::state &L, LuaEngine *engine)
         int removed = before - p->maps.size();
         if (removed > 0) {
             engine->mainWindow()->luaClearLastCreatedMap(p);
+            p->refreshMapLinkReferences();
             p->modified = true;
             emit p->dataChanged();
         }

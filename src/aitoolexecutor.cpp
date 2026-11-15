@@ -55,9 +55,9 @@ uint32_t AIToolExecutor::mapOffsetInTarget(const MapInfo &m) const
     if (m_targetLinkedRomIndex >= 0 &&
         static_cast<qsizetype>(m_targetLinkedRomIndex) < m_project->linkedRoms.size()) {
         const LinkedRom &lr = m_project->linkedRoms[m_targetLinkedRomIndex];
-        if (!lr.mapOffsets.contains(m.name)) return m.address + m.mapDataOffset;  // fallback to main-project address
-        if (lr.mapOffsets.contains(m.name))
-            return lr.mapOffsets[m.name] + m.mapDataOffset;
+        if (const uint32_t *offset = lr.offsetFor(m))
+            return *offset + m.mapDataOffset;
+        return m.address + m.mapDataOffset;  // fallback to main-project address
     }
     return m.address + m.mapDataOffset;
 }
@@ -255,6 +255,7 @@ static void addMapIdentity(QJsonObject &object, const MapInfo &map)
     // by the tools, which is easier for providers to use in function calls.
     object["mapId"] = mapId(map);
     object["address"] = mapId(map);
+    object["uid"] = map.uid;
     object["fileOffset"] = QString("0x%1").arg(map.address + map.mapDataOffset, 8, 16, QChar('0'));
 }
 
@@ -274,8 +275,8 @@ QVector<AIToolDef> AIToolExecutor::toolDefinitions()
     {
         AIToolDef d;
         d.name        = "list_maps";
-        d.description = "List every project map with name, mapId/address, type, dimensions, and units. "
-                        "Use mapId/address to distinguish maps that share a name.";
+        d.description = "List every project map with name, mapId/address, uid, type, dimensions, and units. "
+                        "Use mapId/address or '@uid:<uid>' to distinguish maps that share a name.";
         QJsonObject schema;
         schema["type"] = "object";
         schema["properties"] = QJsonObject();
@@ -1445,7 +1446,7 @@ QVector<AIToolDef> AIToolExecutor::toolDefinitions()
             targetsMap = true;
         }
         if (targetsMap) {
-            d.description += " Map names may be duplicated: always pass the matching *_address returned by a map listing/search when selecting a duplicate.";
+            d.description += " Map names may be duplicated: always pass the matching *_address or use '@uid:<uid>' from a map listing/search when selecting a duplicate.";
             schema["properties"] = props;
             d.inputSchema = schema;
         }
@@ -1650,6 +1651,7 @@ QString AIToolExecutor::mapNotFound(const QString &name) const
                 {"name", m.name},
                 {"mapId", QString("0x%1").arg(m.rawAddress, 8, 16, QChar('0'))},
                 {"address", QString("0x%1").arg(m.rawAddress, 8, 16, QChar('0'))},
+                {"uid", m.uid},
                 {"dataSize", m.dataSize},
                 {"dimensions", QString("%1x%2").arg(m.dimensions.y).arg(m.dimensions.x)},
                 {"unit", m.scaling.unit}
@@ -1657,7 +1659,7 @@ QString AIToolExecutor::mapNotFound(const QString &name) const
         }
         if (candidates.size() > 1) {
             obj["error"] = "Ambiguous map name: " + name;
-            obj["message"] = "Pass the selected candidate's address using the matching *_address field.";
+            obj["message"] = "Pass the selected candidate's address using the matching *_address field, or select it with '@uid:<uid>'.";
             obj["candidates"] = candidates;
             return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
         }
@@ -1669,6 +1671,12 @@ QString AIToolExecutor::mapNotFound(const QString &name) const
 MapInfo *AIToolExecutor::findMap(const QString &name)
 {
     if (!m_project) return nullptr;
+    if (name.startsWith(QLatin1String("@uid:"))) {
+        const QString uid = name.mid(5);
+        for (MapInfo &m : m_project->maps)
+            if (m.uid == uid) return &m;
+        return nullptr;
+    }
     if (name.startsWith('@')) {
         bool ok = false;
         const uint32_t rawAddress = name.mid(1).toUInt(&ok, 0);
@@ -2499,7 +2507,9 @@ QString AIToolExecutor::toolListLinkedRoms()
         obj["size"]        = lr.data.size();
         obj["isReference"] = lr.isReference;
         obj["importedAt"]  = lr.importedAt.toString(Qt::ISODate);
-        obj["mapsLinked"]  = lr.mapOffsets.size();
+        obj["mapsLinked"]  = lr.mapOffsetsByUid.isEmpty()
+                                 ? lr.mapOffsets.size()
+                                 : lr.mapOffsetsByUid.size();
         arr.append(obj);
     }
 
@@ -2550,12 +2560,13 @@ QString AIToolExecutor::toolGetLinkedRomMapValues(const QJsonObject &input)
     }
 
     const LinkedRom &lr = m_project->linkedRoms[idx];
-    if (!lr.mapOffsets.contains(m->name)) {
+    const uint32_t *linkedOffset = lr.offsetFor(*m);
+    if (!linkedOffset) {
         QJsonObject err; err["error"] = QString("Map '%1' not linked in ROM '%2'").arg(m->name, lr.label);
         return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
 
-    uint32_t baseOff = lr.mapOffsets[m->name] + m->mapDataOffset;
+    uint32_t baseOff = *linkedOffset + m->mapDataOffset;
     return readMapValues(*m, lr.data, m_project->byteOrder, baseOff,
                          valueWindow(input));
 }
@@ -2576,7 +2587,8 @@ QString AIToolExecutor::toolCompareWithLinkedRom(const QJsonObject &input)
     }
 
     const LinkedRom &lr = m_project->linkedRoms[idx];
-    if (!lr.mapOffsets.contains(m->name)) {
+    const uint32_t *linkedOffset = lr.offsetFor(*m);
+    if (!linkedOffset) {
         QJsonObject err; err["error"] = QString("Map '%1' not linked in ROM '%2'").arg(m->name, lr.label);
         return QString::fromUtf8(QJsonDocument(err).toJson(QJsonDocument::Compact));
     }
@@ -2585,7 +2597,7 @@ QString AIToolExecutor::toolCompareWithLinkedRom(const QJsonObject &input)
     const QByteArray &lrRom = lr.data;
 
     uint32_t curBase = mapOffsetInTarget(*m);
-    uint32_t lrBase  = lr.mapOffsets[m->name] + m->mapDataOffset;
+    uint32_t lrBase  = *linkedOffset + m->mapDataOffset;
     int cols = m->dimensions.x;
     int rows = m->dimensions.y;
 
@@ -4958,10 +4970,10 @@ QString AIToolExecutor::toolApplyDeltaToRom(const QJsonObject &input)
 
     for (MapInfo &m : m_project->maps) {
         if (hasExplicitFilter && !selectedMaps.contains(&m)) continue;
-        if (!src.mapOffsets.contains(m.name)) continue;
-        if (src.mapConfidence.value(m.name, 0) < 60) continue;
+        const uint32_t *srcOffset = src.offsetFor(m);
+        if (!srcOffset || src.confidenceFor(m) < 60) continue;
 
-        uint32_t srcOff = src.mapOffsets[m.name] + m.mapDataOffset;
+        uint32_t srcOff = *srcOffset + m.mapDataOffset;
         int len = m.dimensions.x * m.dimensions.y * m.dataSize;
         if (len <= 0 || (int)srcOff + len > srcLen) continue;
 

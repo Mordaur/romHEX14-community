@@ -274,12 +274,18 @@ void RomLinkDialog::applyResult(const RomLinkSession &session)
 {
     for (const auto &r : session.results) {
         // Always record confidence for every map that was processed
-        if (r.status != MapLinkResult::NotFound)
+        if (r.status != MapLinkResult::NotFound) {
             m_result.mapConfidence[r.mapName] = r.confidence;
+            if (!r.mapUid.isEmpty())
+                m_result.mapConfidenceByUid[r.mapUid] = r.confidence;
+        }
         // Commit maps with confidence ≥ 50 (neighbour-interpolated or better).
         // 40% maps are disagreeing-neighbour guesses — excluded to avoid wrong data.
-        if (r.status != MapLinkResult::NotFound && r.confidence >= 50)
+        if (r.status != MapLinkResult::NotFound && r.confidence >= 50) {
             m_result.mapOffsets[r.mapName] = r.linkedAddress;
+            if (!r.mapUid.isEmpty())
+                m_result.mapOffsetsByUid[r.mapUid] = r.linkedAddress;
+        }
     }
 }
 

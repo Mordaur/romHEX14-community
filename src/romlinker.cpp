@@ -72,6 +72,7 @@ RomLinkSession RomLinker::link(const QByteArray &refRom,
     // Initialise result stubs (no data race: each slot written once by one thread)
     for (int i = 0; i < maps.size(); ++i) {
         results[i].mapName    = maps[i].name;
+        results[i].mapUid     = maps[i].uid;
         results[i].refAddress = maps[i].address;
         results[i].status     = MapLinkResult::NotFound;
     }
