@@ -1851,11 +1851,13 @@ bool AIAssistant::eventFilter(QObject *obj, QEvent *event)
 
 void AIAssistant::setProject(Project *project)
 {
+    if (project != m_project) {
+        // The old selection belongs to the previous project; keeping it would
+        // emit a stale mapId that either fails or resolves to a different map.
+        m_hasSelectedMap = false;
+        m_selectedMap = MapInfo{};
+    }
     m_project = project;
-    // The old selection belongs to the previous project; keeping it would
-    // emit a stale mapId that either fails or resolves to a different map.
-    m_hasSelectedMap = false;
-    m_selectedMap = MapInfo{};
     if (m_executor) m_executor->setProject(project);
     refreshProjectCombo();
     buildSystemPrompt();
@@ -1883,8 +1885,15 @@ void AIAssistant::setAllProjects(const QVector<Project*> &projects)
     m_allProjects = projects;
 }
 
-void AIAssistant::setSelectedMap(const MapInfo &map)
+void AIAssistant::setSelectedMap(const MapInfo &map, Project *project)
 {
+    // Selecting a map from another project must adopt that project first;
+    // otherwise the emitted mapId cannot be resolved by the executor.
+    if (project && project != m_project) {
+        m_project = project;
+        if (m_executor) m_executor->setProject(project);
+        refreshProjectCombo();
+    }
     m_selectedMap    = map;
     m_hasSelectedMap = true;
     buildSystemPrompt();
@@ -2114,7 +2123,8 @@ void AIAssistant::buildSystemPrompt()
         "2. For map questions: inspect the project with list_maps or search_maps, then use get_map_values, "
         "get_map_info, get_axis_values, or describe_map_shape — never guess values or a map's use. "
         "For duplicate names, list the matching maps first and use the returned address/mapId as an exact selector "
-        "(name '@0x...'). When the Selected field includes a mapId, use that mapId for the first tool call. "
+        "(name '@0x...'); if a listing includes a uid, '@uid:<uid>' is the most stable selector. "
+        "When the Selected field includes a mapId, use that mapId for the first tool call. "
         "Large grids are paged: when a tool result has has_more, fetch the window described by next "
         "(including its row_count/col_count) before concluding. For folder or directory questions, use list_folders and get_folder_maps; never infer "
         "folder membership from map-name searches.\n"

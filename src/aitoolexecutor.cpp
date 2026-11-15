@@ -230,6 +230,77 @@ static QJsonArray axisValuesArray(const AxisInfo &axis, int count,
     return vals;
 }
 
+// Number of leading axis points whose full ROM footprint is present in
+// romData.  Mirrors the layout read by axisRawValues(): dataHeader bytes
+// precede the first point, each point consumes one stride (two for the
+// value/index pair encodings), and the stored point count caps the result.
+static int axisReadablePoints(const AxisInfo &axis, int count,
+                              const QByteArray &romData)
+{
+    if (!axis.hasPtsAddress || axis.ptsAddress == 0xFFFFFFFFu) return 0;
+    if (axis.ptsCount <= 0 || count <= 0) return 0;
+
+    const qint64 elemSize = qMax(1, axis.ptsDataSize);
+    const qint64 stride   = elemSize + qMax(0, axis.skipBytes);
+    const qint64 perPoint = (axis.dataSrc == 6 || axis.dataSrc == 7)
+                                ? 2 * stride : stride;
+    const qint64 base  = qint64(axis.ptsAddress) + qMax(0, axis.dataHeader);
+    const qint64 total = romData.size();
+    if (perPoint <= 0 || base >= total) return 0;
+
+    const qint64 limit = qMin<qint64>(count, axis.ptsCount);
+    return int(qBound<qint64>(qint64(0), (total - base) / perPoint, limit));
+}
+
+// Build an axis JSON object whose values are backed by readable ROM bytes.
+// Missing payload bytes are reported via valuesUnavailable/valuesPartial
+// instead of being emitted as zero-valued placeholder points.
+static QJsonObject axisValuesJson(const AxisInfo &axis, int count, bool implicit,
+                                  const QByteArray &romData, ByteOrder byteOrder)
+{
+    QJsonObject ax = axisMetadata(axis, count, implicit);
+    QJsonArray vals;
+
+    const bool stringAxis = axis.dataSrc == 8 && !axis.stringValues.isEmpty();
+    const bool romPayload = axis.hasPtsAddress && axis.fixedValues.isEmpty()
+                            && axis.dataSrc != 0 && !stringAxis;
+    if (romPayload) {
+        const int readable = axisReadablePoints(axis, count, romData);
+        if (readable <= 0) {
+            ax["valuesUnavailable"] = true;
+            return ax;
+        }
+        if (readable < count) {
+            // A backwards axis reads from the payload tail, so the missing
+            // bytes are the leading points; returning the remaining tail
+            // would misalign the array, so report the axis as unavailable.
+            if (axis.dataSrc == 5) {
+                ax["valuesUnavailable"] = true;
+                return ax;
+            }
+            ax["valuesPartial"] = true;
+        }
+        // Bound the reader's allocation by the requested map dimension; a
+        // corrupt/ptsCount value must not trigger a huge vector allocation.
+        AxisInfo limited = axis;
+        limited.ptsCount = qMin(axis.ptsCount, count);
+        const QVector<double> raw = axisRawValues(limited, romData, byteOrder);
+        const int n = qMin(readable, int(raw.size()));
+        for (int i = 0; i < n; ++i)
+            vals.append(axisPhysicalValue(axis, raw[i], false));
+    } else {
+        vals = axisValuesArray(axis, count, romData, byteOrder);
+        if (vals.isEmpty() && implicit) {
+            vals.append(0.0);
+            ax["synthetic"] = true;
+        } else if (vals.isEmpty() && axis.hasPtsAddress) {
+            ax["valuesUnavailable"] = true;
+        }
+    }
+    if (!vals.isEmpty()) ax["values"] = vals;
+    return ax;
+}
+
 static bool axisHasPayload(const AxisInfo &axis)
 {
     return axis.hasPtsAddress
@@ -2082,31 +2153,13 @@ QString AIToolExecutor::toolGetMapInfo(const QJsonObject &input)
     // point must be read like any other axis.
     const int xCount = qMax(1, m->dimensions.x);
     const bool xImplicit = m->dimensions.x <= 1 && !axisHasPayload(m->xAxis);
-    QJsonObject xAxis = axisMetadata(m->xAxis, xCount, xImplicit);
-    QJsonArray xVals = axisValuesArray(m->xAxis, xCount, targetDataConst(),
-                                       m_project->byteOrder);
-    if (xVals.isEmpty() && xImplicit) {
-        xVals.append(0.0);
-        xAxis["synthetic"] = true;
-    } else if (xVals.isEmpty() && m->xAxis.hasPtsAddress) {
-        xAxis["valuesUnavailable"] = true;
-    }
-    if (!xVals.isEmpty()) xAxis["values"] = xVals;
-    obj["xAxis"] = xAxis;
+    obj["xAxis"] = axisValuesJson(m->xAxis, xCount, xImplicit, targetDataConst(),
+                                  m_project->byteOrder);
 
     const int yCount = qMax(1, m->dimensions.y);
     const bool yImplicit = m->dimensions.y <= 1 && !axisHasPayload(m->yAxis);
-    QJsonObject yAxis = axisMetadata(m->yAxis, yCount, yImplicit);
-    QJsonArray yVals = axisValuesArray(m->yAxis, yCount, targetDataConst(),
-                                       m_project->byteOrder);
-    if (yVals.isEmpty() && yImplicit) {
-        yVals.append(0.0);
-        yAxis["synthetic"] = true;
-    } else if (yVals.isEmpty() && m->yAxis.hasPtsAddress) {
-        yAxis["valuesUnavailable"] = true;
-    }
-    if (!yVals.isEmpty()) yAxis["values"] = yVals;
-    obj["yAxis"] = yAxis;
+    obj["yAxis"] = axisValuesJson(m->yAxis, yCount, yImplicit, targetDataConst(),
+                                  m_project->byteOrder);
 
     return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
 }
@@ -2317,17 +2370,8 @@ QString AIToolExecutor::toolGetAxisValues(const QJsonObject &input)
     if (!m) return mapNotFound(name);
 
     auto readAxis = [&](const AxisInfo &axis, int count, bool implicit) -> QJsonObject {
-        QJsonObject ax = axisMetadata(axis, count, implicit);
-        QJsonArray vals = axisValuesArray(axis, count, targetDataConst(),
-                                          m_project->byteOrder);
-        if (vals.isEmpty() && implicit) {
-            vals.append(0.0);
-            ax["synthetic"] = true;
-        } else if (vals.isEmpty() && axis.hasPtsAddress) {
-            ax["valuesUnavailable"] = true;
-        }
-        if (!vals.isEmpty()) ax["values"] = vals;
-        return ax;
+        return axisValuesJson(axis, count, implicit, targetDataConst(),
+                              m_project->byteOrder);
     };
 
     QJsonObject res;

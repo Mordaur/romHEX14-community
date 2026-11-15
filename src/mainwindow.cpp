@@ -8236,8 +8236,23 @@ void MainWindow::closeMapEditors(Project *project, const MapInfo *map)
 
 
 
-void MainWindow::onMapActivated(const MapInfo &map, Project *project)
+void MainWindow::onMapActivated(const MapInfo &mapIn, Project *project)
 {
+    // Stable map identity is used by editor docks, the project tree and the
+    // AI selector; assign it before any key is derived, then use the stored
+    // copy (the caller may have passed a stale copy from before assignment).
+    if (project) project->ensureMapUids();
+    const MapInfo *stableMap = nullptr;
+    if (project) {
+        for (const MapInfo &candidate : project->maps) {
+            if (candidate.name == mapIn.name && candidate.address == mapIn.address) {
+                stableMap = &candidate;
+                break;
+            }
+        }
+    }
+    const MapInfo &map = stableMap ? *stableMap : mapIn;
+
     // Track recent maps
     if (project) {
         m_recentMaps.removeIf([&](const QPair<Project*,QString> &p){
@@ -8283,7 +8298,7 @@ void MainWindow::onMapActivated(const MapInfo &map, Project *project)
             .arg(map.dimensions.x).arg(map.dimensions.y));
 
     // Feed selected map context to AI assistant
-    if (m_aiAssistant) m_aiAssistant->setSelectedMap(map);
+    if (m_aiAssistant) m_aiAssistant->setSelectedMap(map, project);
 
     // Sync the tree directly through the cache built with its leaves; this
     // avoids an O(all map nodes) search after every hex/tree activation.

@@ -37,7 +37,10 @@ public:
 
     void setProject(Project *project);
     void setAllProjects(const QVector<Project*> &projects); // all open projects (for finding linked ROM)
-    void setSelectedMap(const MapInfo &map);  // called when user selects a map
+    // Called when the user selects a map.  When `project` is non-null and
+    // differs from the assistant's current project, that project is adopted
+    // first so the mapId remains resolvable.
+    void setSelectedMap(const MapInfo &map, Project *project = nullptr);
     void retranslateUi();
     void loadSettings();
 
