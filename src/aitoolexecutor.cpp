@@ -198,7 +198,8 @@ static QJsonObject axisMetadata(const AxisInfo &axis, int count, bool implicit)
     return ax;
 }
 
-static QJsonArray axisStoredValueArray(const AxisInfo &axis, int count)
+static QJsonArray axisValuesArray(const AxisInfo &axis, int count,
+                                  const QByteArray &romData, ByteOrder byteOrder)
 {
     QJsonArray vals;
     if (axis.dataSrc == 0) {
@@ -218,8 +219,22 @@ static QJsonArray axisStoredValueArray(const AxisInfo &axis, int count)
         const int n = qMin(count, int(axis.fixedValues.size()));
         for (int i = 0; i < n; ++i)
             vals.append(axisPhysicalValue(axis, axis.fixedValues[i], true));
+        return vals;
+    }
+    if (axis.hasPtsAddress) {
+        const QVector<double> raw = axisRawValues(axis, romData, byteOrder);
+        const int n = qMin(count, int(raw.size()));
+        for (int i = 0; i < n; ++i)
+            vals.append(axisPhysicalValue(axis, raw[i], false));
     }
     return vals;
+}
+
+static bool axisHasPayload(const AxisInfo &axis)
+{
+    return axis.hasPtsAddress
+        || !axis.fixedValues.isEmpty()
+        || !axis.stringValues.isEmpty();
 }
 
 QString AIToolExecutor::noProjectError() const
@@ -2053,23 +2068,33 @@ QString AIToolExecutor::toolGetMapInfo(const QJsonObject &input)
     }
     obj["scaling"] = scaling;
 
-    // Axes are always present: a 1-wide dimension still has an implicit axis.
+    // Axes are always present.  A 1-wide dimension is only "implicit" when
+    // the axis has no fixed/string/ROM payload; otherwise its single stored
+    // point must be read like any other axis.
     const int xCount = qMax(1, m->dimensions.x);
-    QJsonObject xAxis = axisMetadata(m->xAxis, xCount, m->dimensions.x <= 1);
-    QJsonArray xVals = axisStoredValueArray(m->xAxis, xCount);
-    if (xVals.isEmpty() && m->dimensions.x <= 1) {
+    const bool xImplicit = m->dimensions.x <= 1 && !axisHasPayload(m->xAxis);
+    QJsonObject xAxis = axisMetadata(m->xAxis, xCount, xImplicit);
+    QJsonArray xVals = axisValuesArray(m->xAxis, xCount, targetDataConst(),
+                                       m_project->byteOrder);
+    if (xVals.isEmpty() && xImplicit) {
         xVals.append(0.0);
         xAxis["synthetic"] = true;
+    } else if (xVals.isEmpty() && m->xAxis.hasPtsAddress) {
+        xAxis["valuesUnavailable"] = true;
     }
     if (!xVals.isEmpty()) xAxis["values"] = xVals;
     obj["xAxis"] = xAxis;
 
     const int yCount = qMax(1, m->dimensions.y);
-    QJsonObject yAxis = axisMetadata(m->yAxis, yCount, m->dimensions.y <= 1);
-    QJsonArray yVals = axisStoredValueArray(m->yAxis, yCount);
-    if (yVals.isEmpty() && m->dimensions.y <= 1) {
+    const bool yImplicit = m->dimensions.y <= 1 && !axisHasPayload(m->yAxis);
+    QJsonObject yAxis = axisMetadata(m->yAxis, yCount, yImplicit);
+    QJsonArray yVals = axisValuesArray(m->yAxis, yCount, targetDataConst(),
+                                       m_project->byteOrder);
+    if (yVals.isEmpty() && yImplicit) {
         yVals.append(0.0);
         yAxis["synthetic"] = true;
+    } else if (yVals.isEmpty() && m->yAxis.hasPtsAddress) {
+        yAxis["valuesUnavailable"] = true;
     }
     if (!yVals.isEmpty()) yAxis["values"] = yVals;
     obj["yAxis"] = yAxis;
@@ -2284,32 +2309,13 @@ QString AIToolExecutor::toolGetAxisValues(const QJsonObject &input)
 
     auto readAxis = [&](const AxisInfo &axis, int count, bool implicit) -> QJsonObject {
         QJsonObject ax = axisMetadata(axis, count, implicit);
-        QJsonArray vals;
-        if (axis.dataSrc == 0) {
-            // DataSrc 0 is a generated index axis (no ROM payload required).
-            for (int i = 0; i < count; ++i)
-                vals.append(axis.hasPtsAddress
-                                ? axisPhysicalValue(axis, i, false)
-                                : double(i));
-        } else if (axis.dataSrc == 8 && !axis.stringValues.isEmpty()) {
-            // DataSrc 8 is a user-defined string axis: report the labels the
-            // editor renders instead of decoding the bytes as numbers.
-            const int n = qMin(count, int(axis.stringValues.size()));
-            for (int i = 0; i < n; ++i) vals.append(axis.stringValues[i]);
-        } else if (!axis.fixedValues.isEmpty()) {
-            const int n = qMin(count, int(axis.fixedValues.size()));
-            for (int i = 0; i < n; ++i)
-                vals.append(axisPhysicalValue(axis, axis.fixedValues[i], true));
-        } else if (axis.hasPtsAddress) {
-            // DataSrc-aware raw axis points; scale once for display.
-            const QVector<double> raw = axisRawValues(axis, targetDataConst(),
-                                                      m_project->byteOrder);
-            const int n = qMin(count, int(raw.size()));
-            for (int i = 0; i < n; ++i)
-                vals.append(axisPhysicalValue(axis, raw[i], false));
-        } else if (implicit) {
+        QJsonArray vals = axisValuesArray(axis, count, targetDataConst(),
+                                          m_project->byteOrder);
+        if (vals.isEmpty() && implicit) {
             vals.append(0.0);
             ax["synthetic"] = true;
+        } else if (vals.isEmpty() && axis.hasPtsAddress) {
+            ax["valuesUnavailable"] = true;
         }
         if (!vals.isEmpty()) ax["values"] = vals;
         return ax;
@@ -2317,9 +2323,11 @@ QString AIToolExecutor::toolGetAxisValues(const QJsonObject &input)
 
     QJsonObject res;
     res["map"] = name;
-    // A 1-wide dimension has an implicit index axis; expose it too.
-    res["xAxis"] = readAxis(m->xAxis, qMax(1, m->dimensions.x), m->dimensions.x <= 1);
-    res["yAxis"] = readAxis(m->yAxis, qMax(1, m->dimensions.y), m->dimensions.y <= 1);
+    // A 1-wide dimension is only implicit when the axis has no payload.
+    res["xAxis"] = readAxis(m->xAxis, qMax(1, m->dimensions.x),
+                            m->dimensions.x <= 1 && !axisHasPayload(m->xAxis));
+    res["yAxis"] = readAxis(m->yAxis, qMax(1, m->dimensions.y),
+                            m->dimensions.y <= 1 && !axisHasPayload(m->yAxis));
     return QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact));
 }
 
