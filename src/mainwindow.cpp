@@ -6502,6 +6502,8 @@ void MainWindow::refreshProjectTreeNow()
     // the tree without having to open every document dock manually.
     auto renderMapsFor = [&](Project *p, QTreeWidgetItem *under) {
         if (!p || !under) return;
+        // Tree/editor keys use the stable UID; assign it before keys exist.
+        p->ensureMapUids();
         const bool isLargeProject = p->maps.size() > 5000;
         const bool forceExpandAll = m_expandAllOnNextBuild.contains(p)
                                     && !isLargeProject;
