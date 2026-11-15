@@ -1851,7 +1851,7 @@ static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOr
         reqRows = qMax(1, kMaxPageCells / reqCols);
 
     const int rows = qMin(reqRows, qMax(0, fullRows - startRow));
-    const int cols = qMin(reqCols, qMax(0, fullCols - startCol));
+    const int cols = rows > 0 ? qMin(reqCols, qMax(0, fullCols - startCol)) : 0;
 
     QJsonArray rowsArr;
     for (int r = 0; r < rows; ++r) {
@@ -1877,10 +1877,11 @@ static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOr
     result["unit"]     = m.scaling.unit;
     result["values"]   = rowsArr;
 
-    // Paging: tell the model exactly where the next window starts instead of
-    // silently stopping at 64x64.
-    const bool moreCols = (startCol + cols) < fullCols;
-    const bool moreRows = (startRow + rows) < fullRows;
+    // Paging: tell the model exactly where the next window starts and how big
+    // it is.  Repeating the page size is essential: following a next window
+    // with the default 64x64 would otherwise skip cells.
+    const bool moreCols = rows > 0 && (startCol + cols) < fullCols;
+    const bool moreRows = rows > 0 && (startRow + rows) < fullRows;
     const bool hasMore = moreCols || moreRows;
     result["has_more"] = hasMore;
     result["truncated"] = hasMore;
@@ -1893,6 +1894,8 @@ static QString readMapValues(const MapInfo &m, const QByteArray &romData, ByteOr
             next["start_row"] = startRow + rows;
             next["start_col"] = 0;
         }
+        next["row_count"] = reqRows;
+        next["col_count"] = reqCols;
         result["next"] = next;
     }
     return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
